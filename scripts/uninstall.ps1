@@ -2,7 +2,8 @@
 param([switch]$RemoveData, [switch]$RemoveKey)
 
 $target = Join-Path $env:LOCALAPPDATA "Programs\BuddyBot"
-Get-Process Buddy -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target*" } | Stop-Process -Force
+$running = Get-Process Buddy -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target*" }
+if ($running) { $running | Stop-Process -Force; $running | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue }
 Remove-Item (Join-Path ([Environment]::GetFolderPath("Programs")) "Buddy.lnk") -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "BuddyBot" -ErrorAction SilentlyContinue
 if (Test-Path $target) { Remove-Item $target -Recurse -Force }

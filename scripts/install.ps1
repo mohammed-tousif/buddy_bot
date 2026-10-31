@@ -15,9 +15,21 @@ if (-not $runtimeOk) {
     Write-Warning "The .NET 10 Desktop Runtime was not found. Install it from https://dotnet.microsoft.com/download/dotnet/10.0 or use the self-contained package."
 }
 
-Get-Process Buddy -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target*" } | Stop-Process -Force
+# Stop a running copy and wait until it has really exited, otherwise its files are still locked.
+$running = Get-Process Buddy -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$target*" }
+if ($running) {
+    Write-Host "Closing the running Buddy..."
+    $running | Stop-Process -Force
+    $running | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+}
 New-Item -ItemType Directory -Force $target | Out-Null
-Copy-Item (Join-Path $source "*") $target -Recurse -Force
+for ($attempt = 1; ; $attempt++) {
+    try { Copy-Item (Join-Path $source "*") $target -Recurse -Force; break }
+    catch [System.IO.IOException] {
+        if ($attempt -ge 5) { throw "Could not replace files in $target (still in use?): $($_.Exception.Message)" }
+        Start-Sleep -Seconds 2
+    }
+}
 
 $programs = [Environment]::GetFolderPath("Programs")
 $shell = New-Object -ComObject WScript.Shell
