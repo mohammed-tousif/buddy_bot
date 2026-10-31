@@ -1,0 +1,68 @@
+<Window x:Class="Buddy.App.Windows.MemoryWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Buddy — what I remember" Width="720" Height="560" MinWidth="520" MinHeight="380"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" Background="#FAFCFD">
+    <DockPanel Margin="14">
+        <TextBlock DockPanel.Dock="Top" Style="{StaticResource Hint}" x:Name="InfoText"/>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
+            <Button x:Name="RefreshButton" Content="Refresh" Padding="10,4"/>
+            <Button x:Name="ExportButton" Content="Export JSON…" Padding="10,4" Margin="6,0,0,0"/>
+            <Button x:Name="ClearAllButton" Content="Clear all memories…" Padding="10,4" Margin="6,0,0,0" Foreground="#B03A2E"/>
+            <TextBlock x:Name="ResultText" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="#1F8F7C"/>
+        </StackPanel>
+
+        <TabControl Margin="0,6,0,0">
+            <TabItem Header="Profile">
+                <DockPanel Margin="8">
+                    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+                        <ComboBox x:Name="ProfileKeyBox" Width="190" DisplayMemberPath="Label" SelectedValuePath="Key"/>
+                        <TextBox x:Name="ProfileValueBox" Width="220" Margin="6,0,0,0" Padding="4,2" MaxLength="200"/>
+                        <Button x:Name="ProfileSetButton" Content="Set" Padding="12,3" Margin="6,0,0,0"/>
+                        <Button x:Name="ProfileDeleteButton" Content="Delete selected" Padding="10,3" Margin="6,0,0,0"/>
+                    </StackPanel>
+                    <ListView x:Name="ProfileList">
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="Field" Width="190" DisplayMemberBinding="{Binding Label}"/>
+                                <GridViewColumn Header="Value" Width="240" DisplayMemberBinding="{Binding Value}"/>
+                                <GridViewColumn Header="Source" Width="120" DisplayMemberBinding="{Binding Source}"/>
+                                <GridViewColumn Header="Updated" Width="120" DisplayMemberBinding="{Binding Updated}"/>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+                </DockPanel>
+            </TabItem>
+            <TabItem Header="Facts">
+                <DockPanel Margin="8">
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Topic" VerticalAlignment="Center" Width="40"/>
+                            <TextBox x:Name="FactKeyBox" Width="150" Padding="4,2" MaxLength="40"/>
+                            <TextBlock Text="Value" VerticalAlignment="Center" Margin="10,0,0,0" Width="40"/>
+                            <TextBox x:Name="FactValueBox" Width="250" Padding="4,2" MaxLength="200"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                            <Button x:Name="FactAddButton" Content="Add" Padding="12,3"/>
+                            <Button x:Name="FactUpdateButton" Content="Update selected" Padding="10,3" Margin="6,0,0,0"/>
+                            <Button x:Name="FactDeleteButton" Content="Delete selected" Padding="10,3" Margin="6,0,0,0"/>
+                            <CheckBox x:Name="ShowSupersededBox" Content="Show replaced values" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <ListView x:Name="FactList" SelectionMode="Extended">
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="About" Width="100" DisplayMemberBinding="{Binding About}"/>
+                                <GridViewColumn Header="Topic" Width="120" DisplayMemberBinding="{Binding Topic}"/>
+                                <GridViewColumn Header="Value" Width="210" DisplayMemberBinding="{Binding Value}"/>
+                                <GridViewColumn Header="Status" Width="75" DisplayMemberBinding="{Binding Status}"/>
+                                <GridViewColumn Header="Source" Width="110" DisplayMemberBinding="{Binding Source}"/>
+                                <GridViewColumn Header="Updated" Width="110" DisplayMemberBinding="{Binding Updated}"/>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+                </DockPanel>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</Window>

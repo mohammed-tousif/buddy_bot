@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Functional checks against real devices and the real Gemini Live API (uses the key saved by the app). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Buddy.Core\Buddy.Core.csproj" />
+    <ProjectReference Include="..\..\src\Buddy.Audio\Buddy.Audio.csproj" />
+  </ItemGroup>
+</Project>

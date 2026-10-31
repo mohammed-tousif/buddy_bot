@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>Buddy.App</RootNamespace>
+    <AssemblyName>Buddy</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\buddy.ico</ApplicationIcon>
+    <TieredPGO>true</TieredPGO>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Buddy.Core\Buddy.Core.csproj" />
+    <ProjectReference Include="..\Buddy.Audio\Buddy.Audio.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="Assets\sprites\*.png" />
+    <Content Include="Assets\buddy.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
