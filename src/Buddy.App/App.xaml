@@ -3,68 +3,12 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
-        <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
-        <SolidColorBrush x:Key="AccentBrush" Color="#1F8F7C"/>
-        <SolidColorBrush x:Key="BubbleBrush" Color="#F7FFFFFF"/>
-        <SolidColorBrush x:Key="BubbleBorderBrush" Color="#33204A44"/>
-        <SolidColorBrush x:Key="InkBrush" Color="#1F2B40"/>
-        <SolidColorBrush x:Key="SubtleInkBrush" Color="#5B6B7F"/>
-        <SolidColorBrush x:Key="WarnBrush" Color="#FFF6E0"/>
-
-        <!-- Round icon buttons on the pet's hover bar. -->
-        <Style x:Key="PetButton" TargetType="ButtonBase">
-            <Setter Property="Width" Value="30"/>
-            <Setter Property="Height" Value="30"/>
-            <Setter Property="Margin" Value="2,0"/>
-            <Setter Property="Focusable" Value="False"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="FontFamily" Value="{StaticResource IconFont}"/>
-            <Setter Property="FontSize" Value="14"/>
-            <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
-            <Setter Property="Background" Value="#E6FFFFFF"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ButtonBase">
-                        <Border x:Name="Bd" CornerRadius="15" Background="{TemplateBinding Background}" BorderBrush="#40204A44" BorderThickness="1">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#FFFFFFFF"/>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#FFCFF5EC"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="Badge" TargetType="Border">
-            <Setter Property="Width" Value="22"/>
-            <Setter Property="Height" Value="22"/>
-            <Setter Property="CornerRadius" Value="11"/>
-            <Setter Property="Margin" Value="1"/>
-            <Setter Property="Background" Value="#F2FFFFFF"/>
-            <Setter Property="BorderBrush" Value="#55C0392B"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="IsHitTestVisible" Value="False"/>
-        </Style>
-
-        <!-- Secondary windows -->
-        <Style x:Key="Section" TargetType="TextBlock">
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="FontSize" Value="14"/>
-            <Setter Property="Margin" Value="0,14,0,6"/>
-            <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
-        </Style>
-        <Style x:Key="Hint" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="{StaticResource SubtleInkBrush}"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="Margin" Value="0,2,0,4"/>
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- Index 0 is swapped between Light.xaml and Dark.xaml by ThemeManager to follow Windows. -->
+                <ResourceDictionary Source="Themes/Light.xaml"/>
+                <ResourceDictionary Source="Themes/Controls.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
     </Application.Resources>
 </Application>

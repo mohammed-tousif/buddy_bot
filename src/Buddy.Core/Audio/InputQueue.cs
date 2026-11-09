@@ -1,10 +1,12 @@
 namespace Buddy.Core.Audio;
 
-public enum InputKind { Audio, ActivityStart, ActivityEnd, AudioStreamEnd }
+public enum InputKind { Audio, ActivityStart, ActivityEnd, AudioStreamEnd, Video }
 
 public readonly record struct InputItem(InputKind Kind, byte[]? Audio)
 {
     public static InputItem Chunk(byte[] pcm) => new(InputKind.Audio, pcm);
+    /// <summary>A JPEG screen frame; at most one is queued at a time (a newer frame replaces an unsent older one).</summary>
+    public static InputItem Frame(byte[] jpeg) => new(InputKind.Video, jpeg);
     public static readonly InputItem Start = new(InputKind.ActivityStart, null);
     public static readonly InputItem End = new(InputKind.ActivityEnd, null);
     public static readonly InputItem StreamEnd = new(InputKind.AudioStreamEnd, null);
@@ -38,6 +40,11 @@ public sealed class InputQueue
         lock (_gate)
         {
             if (expectedGeneration is { } g && g != _generation) return false;
+            if (item.Kind == InputKind.Video)
+            {
+                for (var node = _items.First; node is not null; node = node.Next)
+                    if (node.Value.Item.Kind == InputKind.Video) { _items.Remove(node); break; }
+            }
             if (item.Kind == InputKind.Audio)
             {
                 if (_audioCount >= MaxAudioChunks)

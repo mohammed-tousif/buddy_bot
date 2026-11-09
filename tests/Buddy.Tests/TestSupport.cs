@@ -140,6 +140,10 @@ public sealed class FakeTransport : ILiveTransport
     public ValueTask SendActivityEndAsync(CancellationToken ct) { Interlocked.Increment(ref ActivityEnds); return ValueTask.CompletedTask; }
     public ValueTask SendAudioStreamEndAsync(CancellationToken ct) => ValueTask.CompletedTask;
     public ValueTask SendTextAsync(string text, CancellationToken ct) { lock (Texts) Texts.Add(text); return ValueTask.CompletedTask; }
+    public int VideoFrames;
+    public ValueTask SendVideoFrameAsync(ReadOnlyMemory<byte> image, string mimeType, CancellationToken ct) { Interlocked.Increment(ref VideoFrames); return ValueTask.CompletedTask; }
+    public List<string> TextsWithImage { get; } = new();
+    public ValueTask SendTextWithImageAsync(string text, ReadOnlyMemory<byte> image, string mimeType, CancellationToken ct) { lock (TextsWithImage) TextsWithImage.Add(text); return ValueTask.CompletedTask; }
     public ValueTask SendToolResponseAsync(IReadOnlyList<FunctionResponse> responses, CancellationToken ct) { lock (ToolResponses) ToolResponses.AddRange(responses); return ValueTask.CompletedTask; }
 
     public void Emit(LiveEvent ev) => _events.Writer.TryWrite(ev);

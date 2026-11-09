@@ -1,7 +1,7 @@
 ; Inno Setup 6 script for a per-user installer (no admin). Build after scripts\publish.ps1:
-;   iscc scripts\installer.iss      -> dist\BuddyBot-Setup-0.1.0.exe
+;   iscc scripts\installer.iss      -> dist\BuddyBot-Setup-<version>.exe
 ; Inno Setup is not bundled with this repository; install it from https://jrsoftware.org/isinfo.php.
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 
 [Setup]
 AppId={{6B3E1F2A-6A6E-4C1F-9E3E-2B6A0D5B7C11}

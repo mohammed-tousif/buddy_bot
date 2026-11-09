@@ -1,9 +1,11 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Buddy.App.Interop;
 using Buddy.Core.Common;
@@ -20,18 +22,19 @@ namespace Buddy.App;
 /// </summary>
 public partial class PetWindow : Window
 {
-    private const double BaseWidth = 210, BaseHeight = 300;
+    private const double BaseWidth = 210, BaseHeight = 258;
     private const double PetCenterX = 105, PetCenterY = 177; // centre of the sprite inside the unscaled layout
     private const double DotWindow = 34;
 
     private readonly AppHost _host;
     private readonly SpriteAnimator _animator;
+    private readonly EyeTracker _eyeTracker;
     private readonly DispatcherTimer _bubbleHide;
-    private readonly DispatcherTimer _hoverHide;
     private readonly DispatcherTimer _animationRefresh;
     private PetStatus? _status;
     private IntPtr _hwnd;
-    private bool _talking;
+    private RingMenu? _ring;
+    private bool _eyesLive;
     private bool _closingForReal;
     private bool _collapsed;
     private double _scale = 1.0;
@@ -41,37 +44,179 @@ public partial class PetWindow : Window
         _host = host;
         InitializeComponent();
         _animator = new SpriteAnimator(Sprite, () => _host.Playback.Level);
+        _eyeTracker = new EyeTracker(Eyes);
+        _animator.PoseChanged += pose =>
+        {
+            // Awake frames get live eyes; sleeping/offline frames have their eyes drawn in the sprite.
+            _eyesLive = pose is not null;
+            Eyes.Visibility = _eyesLive ? Visibility.Visible : Visibility.Collapsed;
+            if (pose is { } p) Eyes.Pose = p;
+            UpdateAnimatorPause();
+        };
         _scale = AppSettings.ClampScale(host.Settings.PetScale);
         _collapsed = host.Settings.Collapsed;
         ApplyLayout();
 
         _bubbleHide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         _bubbleHide.Tick += (_, _) => { _bubbleHide.Stop(); Bubble.Visibility = Visibility.Collapsed; };
-        _hoverHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
-        _hoverHide.Tick += (_, _) => { _hoverHide.Stop(); SetHover(false); };
         // Re-derives time-based animation (sleeping) once a minute; cheap and avoids a fast polling loop.
         _animationRefresh = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(60) };
         _animationRefresh.Tick += (_, _) => ApplyAnimation();
         _animationRefresh.Start();
 
         SourceInitialized += OnSourceInitialized;
-        FullView.MouseEnter += (_, _) => { _hoverHide.Stop(); SetHover(true); };
-        FullView.MouseLeave += (_, _) => { if (!_talking) _hoverHide.Start(); };
         Sprite.MouseLeftButtonDown += OnSpriteMouseDown;
         Sprite.MouseRightButtonUp += (_, e) => { e.Handled = true; _host.ShowMenu(_hwnd); };
         Bubble.MouseLeftButtonUp += (_, _) => Bubble.Visibility = Visibility.Collapsed;
+        Bubble.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            try
+            {
+                Clipboard.SetText(BubbleText.Text);
+                BubbleText.Text += "  ✓ copied";
+            }
+            catch (COMException) { }
+        };
         DotView.MouseLeftButtonDown += OnDotMouseDown;
         DotView.MouseRightButtonUp += (_, e) => { e.Handled = true; _host.ShowMenu(_hwnd); };
 
-        TalkButton.PreviewMouseLeftButtonDown += OnTalkDown;
-        TalkButton.PreviewMouseLeftButtonUp += (_, e) => { e.Handled = true; EndTalk(); };
-        TalkButton.LostMouseCapture += (_, _) => EndTalk();
-        MicButton.Click += (_, _) => _host.ToggleMic();
-        SpeakerButton.Click += (_, _) => _host.ToggleSpeaker();
-        StopButton.Click += (_, _) => _host.Controller?.StopResponse();
-        ChatButton.Click += (_, _) => _host.OpenChat();
-        CollapseButton.Click += (_, _) => SetCollapsed(true);
-        IsVisibleChanged += (_, _) => UpdateAnimatorPause();
+        LiveBadge.MouseLeftButtonUp += (_, e) => { e.Handled = true; _host.ToggleLiveShare(); };
+        AttachedBadge.MouseLeftButtonUp += (_, e) => { e.Handled = true; _host.Controller?.ClearScreenFrame(); };
+        IsVisibleChanged += (_, _) => { UpdateAnimatorPause(); if (!IsVisible) CloseRing(); };
+        ThemeManager.Changed += RefreshBubbleTheme;
+    }
+
+    // ---------------- ring menu ----------------
+
+    /// <summary>Opens or closes the ring of options around Buddy.</summary>
+    public void ToggleRing()
+    {
+        if (_ring is not null) { CloseRing(); return; }
+        if (_collapsed || _hwnd == IntPtr.Zero) return;
+        var anchor = Anchor();
+        var s = _status;
+        var controller = _host.Controller;
+        bool talking = s is { Activity: ActivityState.Speaking or ActivityState.Waiting };
+        var items = new List<RingItem>
+        {
+            new("", $"Hold to talk ({_host.Settings.PushToTalkHotkey})", Accent: true,
+                OnPress: () => controller?.PushToTalkDown(), OnRelease: () => controller?.PushToTalkUp()),
+            new("", s?.MicMuted == true ? "Unmute microphone" : "Mute microphone", _host.ToggleMic, Active: s?.MicMuted == true, Slashed: true),
+            new(s?.SpeakerMuted == true ? "" : "", s?.SpeakerMuted == true ? "Unmute speaker" : "Mute speaker", _host.ToggleSpeaker, Active: s?.SpeakerMuted == true),
+        };
+        if (talking) items.Add(new("", "Stop answer", () => controller?.StopResponse()));
+        items.AddRange(
+        [
+            new("", "Look at my screen", () => _ = _host.LookAtScreenOnceAsync()),
+            new("", s?.LiveSharing == true ? "Stop sharing screen" : "Share screen live", _host.ToggleLiveShare, Active: s?.LiveSharing == true),
+            new("", "Type / chat", _host.OpenChat),
+            new("", "Shrink to a dot", () => SetCollapsed(true)),
+            new("", "What I remember", _host.OpenMemory),
+            new("", "Settings", _host.OpenSettings),
+        ]);
+        _ring = new RingMenu(items, new Point(anchor.X, anchor.Y), _scale, _host.Settings.ExcludeFromCapture);
+        _ring.Closed += (_, _) => _ring = null;
+        _ring.Show();
+    }
+
+    /// <summary>Preview tooling only: renders Buddy in several states with the eyes looking around, and the ring.</summary>
+    internal async Task RenderPreviewAsync(string petPath, string ringPath)
+    {
+        SetRenderingPaused(true);
+        var shots = new (PetAnimation Anim, Vector Look, string Label)[]
+        {
+            (PetAnimation.Idle, new Vector(3.6, 0), "looks right"),
+            (PetAnimation.Idle, new Vector(-2.5, -2.5), "looks up-left"),
+            (PetAnimation.Listening, new Vector(0, 3.2), "listening"),
+            (PetAnimation.Speaking, new Vector(-3, 1), "speaking"),
+            (PetAnimation.Waiting, new Vector(2.5, -2.5), "thinking"),
+            (PetAnimation.Muted, new Vector(2, 1), "muted"),
+            (PetAnimation.Sleeping, default, "sleeping"),
+        };
+        double w = PetArea.ActualWidth, h = PetArea.ActualHeight;
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle((Brush)FindResource("Theme.Background"), null, new Rect(0, 0, w * shots.Length, h + 24));
+            for (int i = 0; i < shots.Length; i++)
+            {
+                _animator.SetAnimation(shots[i].Anim);
+                Eyes.Look = shots[i].Look;
+                Eyes.Openness = 1;
+                dc.DrawImage(Snapshot(PetArea), new Rect(i * w, 0, w, h));
+                var label = new FormattedText(shots[i].Label, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                    new Typeface("Segoe UI"), 12, (Brush)FindResource("Theme.TextSecondary"), 1.25);
+                dc.DrawText(label, new Point(i * w + (w - label.Width) / 2, h + 4));
+            }
+        }
+        var strip = new RenderTargetBitmap((int)(w * shots.Length * 1.25), (int)((h + 24) * 1.25), 120, 120, PixelFormats.Pbgra32);
+        strip.Render(visual);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(strip));
+        await using (var fs = System.IO.File.Create(petPath)) enc.Save(fs);
+
+        // Ring around Buddy, laid out for the middle of the screen (full circle), rendered off-screen.
+        var area = SystemParameters.WorkArea;
+        double dpi = Dpi;
+        var items = new List<RingItem>
+        {
+            new("", "Hold to talk", Accent: true, OnPress: () => { }, OnRelease: () => { }),
+            new("", "Mute microphone", () => { }, Slashed: true),
+            new("", "Mute speaker", () => { }),
+            new("", "Stop answer", () => { }),
+            new("", "Look at my screen", () => { }),
+            new("", "Share screen live", () => { }, Active: true),
+            new("", "Type / chat", () => { }),
+            new("", "Shrink to a dot", () => { }),
+            new("", "What I remember", () => { }),
+            new("", "Settings", () => { }),
+        };
+        var ring = new RingMenu(items, new Point(area.Width / 2 * dpi, area.Height / 2 * dpi), _scale, false) { Offscreen = true };
+        ring.Show();
+        await Task.Delay(400);
+        _animator.SetAnimation(PetAnimation.Idle);
+        Eyes.Look = new Vector(0, -1);
+        var petShot = Snapshot(PetArea);
+        var composed = new DrawingVisual();
+        using (var dc = composed.RenderOpen())
+        {
+            dc.DrawRectangle((Brush)FindResource("Theme.Background"), null, new Rect(0, 0, ring.ActualWidth, ring.ActualHeight));
+            dc.DrawImage(petShot, new Rect(ring.ActualWidth / 2 - w * _scale / 2, ring.ActualHeight / 2 - h * _scale / 2, w * _scale, h * _scale));
+            dc.DrawRectangle(new VisualBrush((Visual)ring.Content), null, new Rect(0, 0, ring.ActualWidth, ring.ActualHeight));
+        }
+        var ringBmp = new RenderTargetBitmap((int)(ring.ActualWidth * 1.25), (int)(ring.ActualHeight * 1.25), 120, 120, PixelFormats.Pbgra32);
+        ringBmp.Render(composed);
+        var enc2 = new PngBitmapEncoder();
+        enc2.Frames.Add(BitmapFrame.Create(ringBmp));
+        await using (var fs = System.IO.File.Create(ringPath)) enc2.Save(fs);
+        ring.Close();
+        SetRenderingPaused(false);
+    }
+
+    /// <summary>Renders an element at its own origin (rendering it directly would keep its offset inside the window).</summary>
+    private static RenderTargetBitmap Snapshot(FrameworkElement element)
+    {
+        element.UpdateLayout();
+        var size = new Size(element.ActualWidth, element.ActualHeight);
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen()) dc.DrawRectangle(new VisualBrush(element) { Stretch = Stretch.None }, null, new Rect(size));
+        var bmp = new RenderTargetBitmap((int)(size.Width * 2), (int)(size.Height * 2), 192, 192, PixelFormats.Pbgra32);
+        bmp.Render(visual);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    public void CloseRing()
+    {
+        var ring = _ring;
+        _ring = null;
+        ring?.Close();
+    }
+
+    private void RefreshBubbleTheme()
+    {
+        Bubble.SetResourceReference(Border.BackgroundProperty, Bubble.Tag as string == "warn" ? "Theme.Warn" : "Theme.FlyoutBackground");
     }
 
     public bool IsCollapsed => _collapsed;
@@ -126,7 +271,7 @@ public partial class PetWindow : Window
             FullView.Visibility = Visibility.Collapsed;
             DotView.Visibility = Visibility.Visible;
             Bubble.Visibility = Visibility.Collapsed;
-            SetHover(false);
+            CloseRing();
             Width = Height = DotWindow;
         }
         else
@@ -265,7 +410,10 @@ public partial class PetWindow : Window
             _host.OpenChat();
             return;
         }
-        DragAndSave();
+        // Click (no movement) = ring of options; drag = move Buddy.
+        bool ringWasOpen = _ring is not null;
+        CloseRing();
+        if (!DragAndSave() && !ringWasOpen) ToggleRing();
     }
 
     private void OnDotMouseDown(object sender, MouseButtonEventArgs e)
@@ -285,30 +433,6 @@ public partial class PetWindow : Window
         return true;
     }
 
-    private void OnTalkDown(object sender, MouseButtonEventArgs e)
-    {
-        e.Handled = true;
-        if (_host.Controller is null) return;
-        _talking = true;
-        TalkButton.CaptureMouse();
-        _host.Controller.PushToTalkDown();
-    }
-
-    private void EndTalk()
-    {
-        if (!_talking) return;
-        _talking = false;
-        if (TalkButton.IsMouseCaptured) TalkButton.ReleaseMouseCapture();
-        _host.Controller?.PushToTalkUp();
-        if (!FullView.IsMouseOver) _hoverHide.Start();
-    }
-
-    private void SetHover(bool on)
-    {
-        Controls.Visibility = on && !_collapsed ? Visibility.Visible : Visibility.Hidden;
-        HoverBackdrop.Visibility = on && !_collapsed ? Visibility.Visible : Visibility.Collapsed;
-    }
-
     // ---------------- status, captions, notices ----------------
 
     public void UpdateStatus(PetStatus s)
@@ -318,9 +442,9 @@ public partial class PetWindow : Window
         SpeakerMutedBadge.Visibility = s.SpeakerMuted ? Visibility.Visible : Visibility.Collapsed;
         OfflineBadge.Visibility = s.Connection == ConnectionState.Error ? Visibility.Visible : Visibility.Collapsed;
         SimBadge.Visibility = s.Simulated ? Visibility.Visible : Visibility.Collapsed;
+        LiveBadge.Visibility = s.LiveSharing ? Visibility.Visible : Visibility.Collapsed;
+        AttachedBadge.Visibility = s.ScreenAttached && !s.LiveSharing ? Visibility.Visible : Visibility.Collapsed;
         ListenRing.Visibility = s.Mic == MicState.Capturing ? Visibility.Visible : Visibility.Collapsed;
-        MicSlash.Visibility = s.MicMuted ? Visibility.Visible : Visibility.Collapsed;
-        SpeakerButton.Content = s.SpeakerMuted ? "" : "";
         var description = $"{_host.Settings.CompanionName} — {PetStateDeriver.Describe(s)}";
         ToolTip = _collapsed ? description + " (click to expand)" : description;
         UpdateDot(s);
@@ -343,6 +467,12 @@ public partial class PetWindow : Window
         DotColor.Color = color;
         DotGlow.Fill = new SolidColorBrush(color);
         DotGlow.Opacity = animation is PetAnimation.Listening or PetAnimation.Speaking ? 0.6 : 0.3;
+        if (s.LiveSharing)
+        {
+            // A red halo keeps screen sharing visible even when Buddy is shrunk to a dot.
+            DotGlow.Fill = new SolidColorBrush(Color.FromRgb(0xE7, 0x4C, 0x3C));
+            DotGlow.Opacity = 0.75;
+        }
     }
 
     private void ApplyAnimation()
@@ -364,8 +494,9 @@ public partial class PetWindow : Window
         }
         BubbleText.Text = c.Role == "user" ? "You: " + text : text;
         BubbleText.FontStyle = c.Role == "user" ? FontStyles.Italic : FontStyles.Normal;
-        BubbleText.Foreground = (Brush)FindResource(c.Role == "user" ? "SubtleInkBrush" : "InkBrush");
-        Bubble.Background = (Brush)FindResource("BubbleBrush");
+        BubbleText.SetResourceReference(TextBlock.ForegroundProperty, c.Role == "user" ? "Theme.TextSecondary" : "Theme.Text");
+        Bubble.Tag = "caption";
+        RefreshBubbleTheme();
         Bubble.Visibility = Visibility.Visible;
         _bubbleHide.Stop();
         _bubbleHide.Interval = TimeSpan.FromSeconds(c.Final ? 7 : 12);
@@ -381,8 +512,9 @@ public partial class PetWindow : Window
         }
         BubbleText.Text = message;
         BubbleText.FontStyle = FontStyles.Normal;
-        BubbleText.Foreground = (Brush)FindResource("InkBrush");
-        Bubble.Background = (Brush)FindResource("WarnBrush");
+        BubbleText.SetResourceReference(TextBlock.ForegroundProperty, "Theme.Text");
+        Bubble.Tag = "warn";
+        RefreshBubbleTheme();
         Bubble.Visibility = Visibility.Visible;
         _bubbleHide.Stop();
         _bubbleHide.Interval = duration ?? TimeSpan.FromSeconds(5);
@@ -397,8 +529,13 @@ public partial class PetWindow : Window
         UpdateAnimatorPause();
     }
 
-    /// <summary>The sprite timer only runs while the full pet is actually visible.</summary>
-    private void UpdateAnimatorPause() => _animator.SetPaused(_renderingPaused || !IsVisible || _collapsed);
+    /// <summary>The sprite timer and eye tracking only run while the full pet is actually visible.</summary>
+    private void UpdateAnimatorPause()
+    {
+        bool paused = _renderingPaused || !IsVisible || _collapsed;
+        _animator.SetPaused(paused);
+        _eyeTracker.SetActive(!paused && _eyesLive);
+    }
 
     protected override void OnClosing(CancelEventArgs e)
     {

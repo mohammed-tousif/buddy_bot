@@ -32,6 +32,18 @@ public sealed class AppSettings
     /// <summary>Hands-free only: how much louder speech must be while the pet is talking (echo gate).</summary>
     public double EchoGateFactor { get; set; } = 4.0;
 
+    // Screen (every on-demand capture asks which window/screen; nothing is captured silently)
+    /// <summary>Lets Gemini ask to look at the screen (the user still picks the window, or cancels).</summary>
+    public bool AllowScreenTool { get; set; } = true;
+    /// <summary>Live sharing stops automatically after this many minutes.</summary>
+    public int LiveShareMinutes { get; set; } = 10;
+    public bool BlockPasswordManagers { get; set; } = true;
+    public bool BlockBanking { get; set; } = true;
+
+    // Knowledge folder (indexed locally; only excerpts relevant to a question are sent)
+    public string? KnowledgeFolder { get; set; }
+    public int KnowledgeCapMB { get; set; } = 50;
+
     // Memory
     public bool AutoSaveMemories { get; set; } = true;
     public bool PersistRecentContext { get; set; } = true;

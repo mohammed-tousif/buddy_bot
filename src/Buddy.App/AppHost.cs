@@ -9,8 +9,10 @@ using Buddy.Core.Audio;
 using Buddy.Core.Common;
 using Buddy.Core.Conversation;
 using Buddy.Core.Gemini;
+using Buddy.Core.Knowledge;
 using Buddy.Core.Memory;
 using Buddy.Core.Settings;
+using Buddy.Core.Vision;
 
 namespace Buddy.App;
 
@@ -20,7 +22,7 @@ namespace Buddy.App;
 /// </summary>
 internal sealed class AppHost : IDisposable
 {
-    private enum Cmd { ToggleVisible = 1, MuteMic, MuteSpeaker, HandsFree, Chat, Memory, Settings, Stop, Quit, TalkHint, SizeSmall, SizeMedium, SizeLarge, CaptureExclusion }
+    private enum Cmd { ToggleVisible = 1, MuteMic, MuteSpeaker, HandsFree, Chat, Memory, Settings, Stop, Quit, TalkHint, SizeSmall, SizeMedium, SizeLarge, CaptureExclusion, LookOnce, LiveShare }
 
     private readonly string[] _args;
     private readonly Stopwatch _startup = Stopwatch.StartNew();
@@ -56,6 +58,9 @@ internal sealed class AppHost : IDisposable
     public bool HasKey => _hasKey;
     public bool IsPetVisible => _pet.IsVisible;
     public IAudioDeviceCatalog? Devices { get; private set; }
+    internal ScreenService? Screen { get; private set; }
+    public KnowledgeIndex? Knowledge { get; private set; }
+    private CancellationTokenSource? _indexing;
 
     public void Start()
     {
@@ -67,6 +72,7 @@ internal sealed class AppHost : IDisposable
         if (!Settings.GpuRendering && !_args.Contains("--gpu-render"))
             System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
 
+        ThemeManager.Apply();
         _pet = new PetWindow(this);
         _pet.ContentRendered += (_, _) =>
         {
@@ -84,8 +90,12 @@ internal sealed class AppHost : IDisposable
             _hasKey = !string.IsNullOrEmpty(SafeReadKey());
             Store = new MemoryStore(Paths.DatabaseFile);
             Memory = new MemoryService(Store, () => Settings);
+            Screen = new ScreenService(() => Settings, Application.Current.Dispatcher);
+            Knowledge = new KnowledgeIndex(Path.Combine(Paths.Root, "knowledge.db"));
             Controller = new ConversationController(new ConversationDependencies
             {
+                Screen = Screen,
+                Knowledge = Knowledge,
                 Settings = () => Settings,
                 Memory = Memory,
                 TransportFactory = s => s.SimulatedMode ? new SimulatedLiveTransport() : new GeminiLiveTransport(SafeReadKey),
@@ -98,6 +108,9 @@ internal sealed class AppHost : IDisposable
             Controller.StatusChanged += s => dispatcher.BeginInvoke(() => OnStatus(s));
             Controller.CaptionReceived += c => dispatcher.BeginInvoke(() => OnCaption(c));
             Controller.Notice += n => dispatcher.BeginInvoke(() => _pet.ShowNotice(n));
+            Screen.Changed += () => Controller?.RefreshScreenState();
+            Screen.AutoStopped += () => _pet.ShowNotice("I stopped watching your screen (time limit reached).");
+            if (!string.IsNullOrEmpty(Settings.KnowledgeFolder)) _ = ReindexKnowledgeAsync(null);
             _pet.UpdateStatus(Controller.Status);
 
             _messages = new SystemMessageWindow();
@@ -105,6 +118,7 @@ internal sealed class AppHost : IDisposable
             _tray.LeftClick += ToggleVisible;
             _tray.MenuRequested += () => ShowMenu(_messages.Handle);
             _messages.DisplayChanged += () => { _displayDebounce.Stop(); _displayDebounce.Start(); };
+            _messages.ThemeChanged += ThemeManager.Apply;
             _messages.SessionLockChanged += locked =>
             {
                 Controller.SetSessionLocked(locked);
@@ -123,6 +137,14 @@ internal sealed class AppHost : IDisposable
             if (_args.Contains("--settings")) OpenSettings();
             if (_args.Contains("--memory")) OpenMemory();
             if (_args.Contains("--perf-text")) _ = PerfDriver.RunAsync(this, _args);
+            if (Array.IndexOf(_args, "--render-ui") is var ru and >= 0 && ru + 1 < _args.Length)
+                _ = UiPreview.RunAsync(this, _args[ru + 1]).ContinueWith(t =>
+                {
+                    if (t.Exception is { } ex) Log.Error("UI preview failed", ex.InnerException);
+                    Application.Current.Dispatcher.BeginInvoke(() => _ = QuitAsync());
+                }, TaskScheduler.FromCurrentSynchronizationContext());
+            if (Array.IndexOf(_args, "--capture-selftest") is var st and >= 0 && st + 1 < _args.Length)
+                _ = CaptureSelfTest.RunAsync(_args[st + 1]).ContinueWith(_ => Application.Current.Dispatcher.BeginInvoke(() => _ = QuitAsync()));
         }
         catch (Exception ex)
         {
@@ -181,6 +203,9 @@ internal sealed class AppHost : IDisposable
             new((int)Cmd.HandsFree, "Hands-free conversation", Checked: Settings.IsHandsFree),
             new((int)Cmd.Stop, "Stop response", Enabled: s is { Activity: ActivityState.Speaking or ActivityState.Waiting }),
             PopupMenu.Item.Separator,
+            new((int)Cmd.LookOnce, "Look at my screen (once)…"),
+            new((int)Cmd.LiveShare, Screen?.IsLiveSharing == true ? $"Stop sharing screen" : "Share screen live while we talk…", Checked: Screen?.IsLiveSharing == true),
+            PopupMenu.Item.Separator,
             new((int)Cmd.SizeSmall, "Size: small (75%)", Checked: Math.Abs(Settings.PetScale - 0.75) < 0.01),
             new((int)Cmd.SizeMedium, "Size: medium (100%)", Checked: Math.Abs(Settings.PetScale - 1.0) < 0.01),
             new((int)Cmd.SizeLarge, "Size: large (140%)", Checked: Math.Abs(Settings.PetScale - 1.4) < 0.01),
@@ -203,11 +228,86 @@ internal sealed class AppHost : IDisposable
             case Cmd.SizeMedium: SetPetScale(1.0); break;
             case Cmd.SizeLarge: SetPetScale(1.4); break;
             case Cmd.CaptureExclusion: SetCaptureExclusion(!Settings.ExcludeFromCapture); break;
+            case Cmd.LookOnce: _ = LookAtScreenOnceAsync(); break;
+            case Cmd.LiveShare: ToggleLiveShare(); break;
             case Cmd.Chat: OpenChat(); break;
             case Cmd.Memory: OpenMemory(); break;
             case Cmd.Settings: OpenSettings(); break;
             case Cmd.Quit: _ = QuitAsync(); break;
         }
+    }
+
+    // ---------------- screen ----------------
+
+    /// <summary>Picker → one screenshot, attached to the user's next spoken or typed turn.</summary>
+    public async Task LookAtScreenOnceAsync()
+    {
+        if (Screen is null || Controller is null) return;
+        var result = await Screen.PickAndCaptureAsync("", CancellationToken.None);
+        switch (result.Outcome)
+        {
+            case CaptureOutcome.Captured:
+                Controller.AttachScreenFrame(result.Frame!);
+                _pet.ShowNotice($"Got it — I'm looking at \"{Shorten(result.Frame!.SourceLabel)}\". Now ask me (hold {Settings.PushToTalkHotkey} or type).", TimeSpan.FromSeconds(8));
+                break;
+            case CaptureOutcome.Blocked:
+                _pet.ShowNotice($"I won't look at that window ({result.Message}).");
+                break;
+            case CaptureOutcome.Failed or CaptureOutcome.TargetGone:
+                _pet.ShowNotice("I couldn't capture that. Try another window or the entire screen.");
+                break;
+        }
+    }
+
+    public void ToggleLiveShare()
+    {
+        if (Screen is null || Controller is null) return;
+        if (Screen.IsLiveSharing)
+        {
+            Screen.StopLiveShare();
+            _pet.ShowNotice("Stopped sharing your screen.");
+            return;
+        }
+        var target = Screen.StartLiveShareInteractive();
+        if (target is not null)
+            _pet.ShowNotice($"Sharing \"{Shorten(target.Label)}\" while we talk (only while you speak, ≤1 frame/s). Stops after {Settings.LiveShareMinutes} min.", TimeSpan.FromSeconds(8));
+    }
+
+    internal Task PetPreviewAsync(string petPath, string ringPath) => _pet.RenderPreviewAsync(petPath, ringPath);
+
+    private static string Shorten(string s) => s.Length > 40 ? s[..40] + "…" : s;
+
+    // ---------------- knowledge ----------------
+
+    /// <summary>(Re)indexes the knowledge folder in the background. Progress messages arrive on the UI thread.</summary>
+    public async Task<IndexResult?> ReindexKnowledgeAsync(Action<string>? progress)
+    {
+        var folder = Settings.KnowledgeFolder;
+        if (Knowledge is null || string.IsNullOrEmpty(folder)) return null;
+        _indexing?.Cancel();
+        var cts = _indexing = new CancellationTokenSource();
+        var cap = Math.Clamp(Settings.KnowledgeCapMB, 1, 2048) * 1024L * 1024L;
+        var dispatcher = Application.Current.Dispatcher;
+        try
+        {
+            var reporter = progress is null ? null : new Progress<string>(m => dispatcher.BeginInvoke(() => progress(m)));
+            var result = await Task.Run(() => Knowledge.Index(folder, cap, cts.Token, reporter), cts.Token);
+            Controller?.ApplySettings(); // new tool availability applies from the next session
+            return result;
+        }
+        catch (OperationCanceledException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            Log.Error("Knowledge indexing failed", ex);
+            progress?.Invoke($"Indexing failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    public void ClearKnowledge()
+    {
+        _indexing?.Cancel();
+        Knowledge?.Clear();
     }
 
     public void SetPetScale(double scale)
@@ -409,6 +509,8 @@ internal sealed class AppHost : IDisposable
         _tray?.Dispose();
         _messages?.Dispose();
         (Devices as IDisposable)?.Dispose();
+        _indexing?.Cancel();
+        Knowledge?.Dispose();
         Store?.Dispose();
         Log.Info("Stopped");
     }

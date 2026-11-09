@@ -31,7 +31,11 @@ internal static class Program
         int Mouth = 0,
         bool ClosedEyes = false,
         bool SadBrows = false,
-        Action<DrawingContext>? Extra = null);
+        Action<DrawingContext>? Extra = null,
+        bool NoEyes = false);
+
+    private static Pose FromRig(Palette c, Buddy.Core.Desktop.EyePose e, double squash = 0, int mouth = 0, Action<DrawingContext>? extra = null) =>
+        new(c, Bob: e.Bob, Squash: squash, EyeOpen: e.Open, EyeScale: e.Scale, LookX: e.LookX, LookY: e.LookY, Mouth: mouth, Extra: extra, NoEyes: true);
 
     [STAThread]
     private static int Main(string[] args)
@@ -40,13 +44,15 @@ internal static class Program
         var spriteDir = Path.Combine(outDir, "sprites");
         Directory.CreateDirectory(spriteDir);
 
-        Save(spriteDir, "idle", Enumerable.Range(0, 6).Select(i => new Pose(Normal, Bob: Math.Sin(i / 6.0 * 2 * Math.PI) * 4, Squash: Math.Sin(i / 6.0 * 2 * Math.PI) * 0.025)));
-        Save(spriteDir, "blink", new[] { 0.45, 0.08, 0.45 }.Select(o => new Pose(Normal, EyeOpen: o)));
-        Save(spriteDir, "listen", Enumerable.Range(0, 4).Select(i => new Pose(Normal, Bob: -3, EyeScale: 1.15, Mouth: 0, Extra: dc => SoundRings(dc, i))));
-        Save(spriteDir, "wait", Enumerable.Range(0, 6).Select(i => new Pose(Normal, Bob: Math.Sin(i / 6.0 * 2 * Math.PI) * 2, LookX: 4, LookY: -5, Extra: dc => ThinkingDots(dc, i))));
-        Save(spriteDir, "speak", Enumerable.Range(0, 4).Select(i => new Pose(Normal, Bob: -i * 0.8, Squash: -i * 0.01, Mouth: i)));
+        // Awake states are drawn WITHOUT eyes: the app draws live eyes that follow the cursor (see BuddyRig).
+        Save(spriteDir, "idle", Enumerable.Range(0, Buddy.Core.Desktop.BuddyRig.IdleFrames).Select(i => FromRig(Normal, Buddy.Core.Desktop.BuddyRig.Idle(i), Buddy.Core.Desktop.BuddyRig.IdleSquash(i))));
+        Save(spriteDir, "listen", Enumerable.Range(0, Buddy.Core.Desktop.BuddyRig.ListenFrames).Select(i => FromRig(Normal, Buddy.Core.Desktop.BuddyRig.Listen(i), extra: dc => SoundRings(dc, i))));
+        Save(spriteDir, "wait", Enumerable.Range(0, Buddy.Core.Desktop.BuddyRig.WaitFrames).Select(i => FromRig(Normal, Buddy.Core.Desktop.BuddyRig.Wait(i), extra: dc => ThinkingDots(dc, i))));
+        Save(spriteDir, "speak", Enumerable.Range(0, Buddy.Core.Desktop.BuddyRig.SpeakFrames).Select(i => FromRig(Normal, Buddy.Core.Desktop.BuddyRig.Speak(i), Buddy.Core.Desktop.BuddyRig.SpeakSquash(i), mouth: i)));
+        Save(spriteDir, "muted", Enumerable.Range(0, Buddy.Core.Desktop.BuddyRig.MutedFrames).Select(i => FromRig(Muted, Buddy.Core.Desktop.BuddyRig.Muted(i))));
         Save(spriteDir, "sleep", Enumerable.Range(0, 4).Select(i => new Pose(Normal, Bob: 3 + Math.Sin(i / 4.0 * 2 * Math.PI) * 2, Squash: 0.04, ClosedEyes: true, Extra: dc => Zzz(dc, i))));
-        Save(spriteDir, "muted", Enumerable.Range(0, 2).Select(i => new Pose(Muted, Bob: i * 1.5, EyeOpen: 0.55)));
+        var blink = Path.Combine(spriteDir, "blink.png");
+        if (File.Exists(blink)) File.Delete(blink); // blinking is now done by the live eyes
         Save(spriteDir, "offline", Enumerable.Range(0, 2).Select(i => new Pose(Offline, Bob: i * 1.0, EyeOpen: 0.6, SadBrows: true, Extra: dc => Cloud(dc, i))));
 
         WriteIcon(Path.Combine(outDir, "buddy.ico"), new Pose(Normal));
@@ -110,7 +116,7 @@ internal static class Program
         dc.DrawEllipse(cheek, null, new Point(cx - 36, cy + 12), 9, 5.5);
         dc.DrawEllipse(cheek, null, new Point(cx + 36, cy + 12), 9, 5.5);
 
-        // Eyes.
+        // Eyes (skipped for awake frames: the app draws live eyes that follow the cursor).
         var eyeBrush = new SolidColorBrush(c.Eye);
         foreach (var ex in new[] { cx - 22, cx + 22 })
         {
@@ -121,13 +127,7 @@ internal static class Program
                 dc.DrawGeometry(null, new Pen(eyeBrush, 3) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, arc);
                 continue;
             }
-            double w = 8.5 * p.EyeScale, h = Math.Max(1.6, 11 * p.EyeScale * p.EyeOpen);
-            dc.DrawEllipse(eyeBrush, null, new Point(ex + p.LookX, ey + p.LookY), w, h);
-            if (p.EyeOpen > 0.3)
-            {
-                dc.DrawEllipse(Brushes.White, null, new Point(ex + p.LookX - 3, ey + p.LookY - h * 0.4), 3, 3);
-                dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)), null, new Point(ex + p.LookX + 3, ey + p.LookY + h * 0.35), 1.4, 1.4);
-            }
+            if (!p.NoEyes) DrawEye(dc, c.Eye, ex, ey, p.EyeScale, p.EyeOpen, p.LookX * 0.6, p.LookY * 0.6);
             if (p.SadBrows)
             {
                 double dir = ex < cx ? 1 : -1;
@@ -151,6 +151,21 @@ internal static class Program
         }
 
         p.Extra?.Invoke(dc);
+    }
+
+    /// <summary>White eye with a dark pupil (same look as the app's live eyes in EyesView).</summary>
+    internal static void DrawEye(DrawingContext dc, Color pupil, double ex, double ey, double scale, double open, double lookX, double lookY)
+    {
+        double sw = 9.5 * scale, sh = Math.Max(1.4, 12 * scale * open);
+        var sclera = new EllipseGeometry(new Point(ex, ey), sw, sh);
+        dc.DrawGeometry(Brushes.White, new Pen(new SolidColorBrush(Color.FromArgb(70, 0, 40, 40)), 1), sclera);
+        dc.PushClip(sclera);
+        double pw = 6.6 * scale, ph = 8.6 * scale;
+        var center = new Point(ex + lookX, ey + lookY * open);
+        dc.DrawEllipse(new SolidColorBrush(pupil), null, center, pw, ph);
+        dc.DrawEllipse(Brushes.White, null, new Point(center.X - 2.2 * scale, center.Y - 3.2 * scale), 2.3 * scale, 2.3 * scale);
+        dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)), null, new Point(center.X + 2.4 * scale, center.Y + 2.8 * scale), 1.1 * scale, 1.1 * scale);
+        dc.Pop();
     }
 
     private static void SoundRings(DrawingContext dc, int frame)

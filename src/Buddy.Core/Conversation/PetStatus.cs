@@ -21,7 +21,9 @@ public sealed record PetStatus(
     bool HandsFree,
     bool Simulated,
     bool Hidden,
-    DateTimeOffset LastInteraction)
+    DateTimeOffset LastInteraction,
+    bool ScreenAttached = false,
+    bool LiveSharing = false)
 {
     public static readonly TimeSpan SleepAfter = TimeSpan.FromMinutes(5);
 
@@ -66,6 +68,8 @@ public static class PetStateDeriver
         else if (s.Connection is ConnectionState.Connecting or ConnectionState.Reconnecting) parts.Add("connecting");
         else if (s.Connection == ConnectionState.Connected) parts.Add("connected");
         if (s.HandsFree) parts.Add("hands-free");
+        if (s.LiveSharing) parts.Add("SHARING SCREEN");
+        else if (s.ScreenAttached) parts.Add("screenshot attached");
         if (s.Simulated) parts.Add("SIMULATED");
         return string.Join(", ", parts);
     }

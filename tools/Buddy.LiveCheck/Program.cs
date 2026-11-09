@@ -30,6 +30,9 @@ internal static class Program
             if (mode == "audio") await AudioSelfTest();
             else if (mode == "live") await LiveScenario(args.ElementAtOrDefault(1) ?? "demo-audio", work, args.Contains("--speaker"), args.SkipWhile(a => a != "--model").Skip(1).FirstOrDefault());
             else if (mode == "handsfree") await HandsFreeScenario(args.ElementAtOrDefault(1) ?? "demo-audio", work);
+            else if (mode == "vision-probe") await VisionProbe(args.ElementAtOrDefault(1) ?? "demo-audio");
+            else if (mode == "vision") await VisionScenario(args.ElementAtOrDefault(1) ?? "demo-audio", work);
+            else if (mode == "ask-image") await AskImage(args[1], args[2], args.ElementAtOrDefault(3));
             else { Console.WriteLine("usage: audio | live <wavDir> [--speaker] [--model id]"); return 2; }
         }
         catch (Exception ex)
@@ -263,6 +266,231 @@ internal static class Program
         await controller.FlushAsync();
         Check(controller.Status.Mic == MicState.Off, "muting stops hands-free capture");
         store.Dispose();
+    }
+
+    /// <summary>
+    /// Raw-protocol probe: how a screen frame must be sent so Gemini Live actually uses it with a typed question, a
+    /// push-to-talk question, and a model-initiated "look at the screen" tool call.
+    /// </summary>
+    private static async Task VisionProbe(string dir)
+    {
+        var key = new CredentialStore().Read();
+        if (string.IsNullOrEmpty(key)) { Fail("No API key saved."); return; }
+        var image = await File.ReadAllBytesAsync(Path.Combine(dir, "screen-pineapple.jpg"));
+        Console.WriteLine($"Test image: {image.Length / 1024} KB JPEG containing \"The secret word is PINEAPPLE\"");
+        const string lookTool = """
+            [{"functionDeclarations":[{"name":"look_at_screen","description":"Capture the user's screen so you can see it. Call this whenever the user asks about something on their screen.","parameters":{"type":"OBJECT","properties":{}}}]}]
+            """;
+
+        var b64 = Convert.ToBase64String(image);
+        async Task<string> Run(string label, bool allInput, string tools, Func<GeminiLiveTransport, Task> send, bool answerTool = false, Func<GeminiLiveTransport, ToolCallEvent, Task>? onTool = null)
+        {
+            await using var t = new GeminiLiveTransport(() => key);
+            await t.ConnectAsync(new LiveSessionConfig("gemini-3.8-live", "You are a helpful assistant. Answer in one short sentence.", "Kore", true, tools, null, allInput), CancellationToken.None);
+            var sw = Stopwatch.StartNew();
+            await send(t);
+            var reply = new System.Text.StringBuilder();
+            bool toolCalled = false;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
+            {
+                await foreach (var ev in t.Events.ReadAllAsync(cts.Token))
+                {
+                    if (ev is OutputTranscriptEvent o) reply.Append(o.Text);
+                    if (ev is ToolCallEvent tc && onTool is not null) { toolCalled = true; await onTool(t, tc); }
+                    else if (ev is ToolCallEvent tc2 && answerTool)
+                    {
+                        toolCalled = true;
+                        await t.SendVideoFrameAsync(image, "image/jpeg", CancellationToken.None);
+                        await t.SendToolResponseAsync(tc2.Calls.Select(c => new FunctionResponse(c.Id, c.Name, new { status = "captured", note = "The screenshot was just sent to you as an image. Describe what you see." })).ToList(), CancellationToken.None);
+                    }
+                    if (ev is TurnCompleteEvent && reply.Length > 0) break;
+                    if (ev is ClosedEvent c) { reply.Append($"[closed: {c.Error?.Message}]"); break; }
+                }
+            }
+            catch (OperationCanceledException) { reply.Append("[timeout]"); }
+            Console.WriteLine($"   {label}: \"{reply.ToString().Trim()}\" ({sw.ElapsedMilliseconds} ms{(toolCalled ? ", tool called" : "")})");
+            return reply.ToString();
+        }
+
+        Console.WriteLine("\n== A. Frame, then typed question ==");
+        var a1 = await Run("all-input coverage ", true, "", async t =>
+        {
+            await t.SendVideoFrameAsync(image, "image/jpeg", CancellationToken.None);
+            await t.SendTextAsync("What is the secret word written in the image I just shared? Reply with the word.", CancellationToken.None);
+        });
+        Check(a1.Contains("PINEAPPLE", StringComparison.OrdinalIgnoreCase), "typed question sees the frame");
+
+        Console.WriteLine("\n== B. Push-to-talk: activityStart, frame, spoken question, activityEnd ==");
+        var (fmt, pcm) = ReadPcm16(Path.Combine(dir, "05-what-is-on-my-screen.wav"));
+        var b = await Run("push-to-talk       ", true, "", async t =>
+        {
+            await t.SendActivityStartAsync(CancellationToken.None);
+            await t.SendVideoFrameAsync(image, "image/jpeg", CancellationToken.None);
+            for (int off = 0; off < pcm.Length; off += 1280)
+                await t.SendAudioAsync(pcm.AsMemory(off, Math.Min(1280, pcm.Length - off)), CancellationToken.None);
+            await t.SendAudioAsync(new byte[16000], CancellationToken.None);
+            await t.SendActivityEndAsync(CancellationToken.None);
+        });
+        Check(b.Contains("PINEAPPLE", StringComparison.OrdinalIgnoreCase), "spoken push-to-talk question sees the frame");
+
+        Console.WriteLine("\n== C. Model asks to look (tool call), frame sent before the tool response ==");
+        var c = await Run("tool look_at_screen", true, lookTool, t => t.SendTextAsync("Look at my screen and tell me the secret word.", CancellationToken.None).AsTask(), answerTool: true);
+        Check(c.Contains("PINEAPPLE", StringComparison.OrdinalIgnoreCase), "frame sent during a tool call is used");
+
+        Console.WriteLine("\n== Alternatives ==");
+        var a2 = await Run("typed inside activity", true, "", async t =>
+        {
+            await t.SendActivityStartAsync(CancellationToken.None);
+            await t.SendVideoFrameAsync(image, "image/jpeg", CancellationToken.None);
+            await t.SendTextAsync("What is the secret word written in the image I just shared? Reply with the word.", CancellationToken.None);
+            await t.SendActivityEndAsync(CancellationToken.None);
+        });
+        Console.WriteLine($"   -> {(a2.Contains("PINEAPPLE", StringComparison.OrdinalIgnoreCase) ? "WORKS" : "no")}");
+
+        var a3 = await Run("clientContent image+text", true, "", t => t.SendRawJsonAsync(System.Text.Encoding.UTF8.GetBytes(
+            $$$"""{"clientContent":{"turns":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/jpeg","data":"{{{b64}}}"}},{"text":"What is the secret word written in this image? Reply with the word."}]}],"turnComplete":true}}"""), CancellationToken.None).AsTask());
+        Console.WriteLine($"   -> {(a3.Contains("PINEAPPLE", StringComparison.OrdinalIgnoreCase) ? "WORKS" : "no")}");
+
+        var c2 = await Run("tool response with image part", true, lookTool, t => t.SendTextAsync("Look at my screen and tell me the secret word.", CancellationToken.None).AsTask(),
+            onTool: (t, tc) => t.SendRawJsonAsync(System.Text.Encoding.UTF8.GetBytes(
+                $$$"""{"toolResponse":{"functionResponses":[{"id":"{{{tc.Calls[0].Id}}}","name":"look_at_screen","response":{"status":"captured"},"parts":[{"inlineData":{"mimeType":"image/jpeg","data":"{{{b64}}}"}}]}]}}"""), CancellationToken.None).AsTask());
+        Console.WriteLine($"   -> {(c2.Contains("PINEAPPLE", StringComparison.OrdinalIgnoreCase) ? "WORKS" : "no")}");
+
+        var c3 = await Run("tool: activity-wrapped frame, then response", true, lookTool, t => t.SendTextAsync("Look at my screen and tell me the secret word.", CancellationToken.None).AsTask(),
+            onTool: async (t, tc) =>
+            {
+                await t.SendToolResponseAsync([new FunctionResponse(tc.Calls[0].Id, tc.Calls[0].Name, new { status = "captured", note = "The screenshot follows as an image." })], CancellationToken.None);
+                await t.SendActivityStartAsync(CancellationToken.None);
+                await t.SendVideoFrameAsync(image, "image/jpeg", CancellationToken.None);
+                await t.SendTextAsync("Here is my screen.", CancellationToken.None);
+                await t.SendActivityEndAsync(CancellationToken.None);
+            });
+        Console.WriteLine($"   -> {(c3.Contains("PINEAPPLE", StringComparison.OrdinalIgnoreCase) ? "WORKS" : "no")}");
+    }
+
+    /// <summary>Screen + knowledge features end to end through the real controller and real Gemini.</summary>
+    private static async Task VisionScenario(string dir, string work)
+    {
+        var key = new CredentialStore().Read();
+        if (string.IsNullOrEmpty(key)) { Fail("No API key saved."); return; }
+        var jpeg = await File.ReadAllBytesAsync(Path.Combine(dir, "screen-pineapple.jpg"));
+        var frame = new Buddy.Core.Vision.ScreenFrame(jpeg, 1280, 720, "Notes - Notepad", new byte[144], DateTimeOffset.UtcNow);
+        var screen = new ScriptedScreen(frame);
+
+        var notes = Path.Combine(work, "my-notes");
+        Directory.CreateDirectory(notes);
+        await File.WriteAllTextAsync(Path.Combine(notes, "home-network.md"), "# Home network\nMy wifi router is a Netgear model ZX-4471. Admin page is at 192.168.1.1.\n");
+        await File.WriteAllTextAsync(Path.Combine(notes, "groceries.txt"), "Buy milk, eggs and coffee.");
+        var knowledge = new Buddy.Core.Knowledge.KnowledgeIndex(Path.Combine(work, "knowledge.db"));
+        knowledge.Index(notes, 10 * 1024 * 1024);
+
+        var settings = new AppSettings { KnowledgeFolder = notes, ResponseTimeoutSeconds = 40 };
+        var store = new MemoryStore(Path.Combine(work, "memory-vision.db"));
+        var memory = new MemoryService(store, () => settings);
+        var playback = new PlaybackBuffer(TimeSpan.FromSeconds(60));
+        var mic = new FileMicrophone();
+        var controller = new ConversationController(new ConversationDependencies
+        {
+            Settings = () => settings,
+            Memory = memory,
+            TransportFactory = _ => new GeminiLiveTransport(() => key),
+            HasCredentials = () => true,
+            MicrophoneFactory = () => mic,
+            SpeakerFactory = () => new DrainSpeaker(playback),
+            Playback = playback,
+            Screen = screen,
+            Knowledge = knowledge,
+        });
+        var s = new Session { Store = store, Memory = memory, Controller = controller, Mic = mic };
+        controller.CaptionReceived += c => { lock (s.Captions) s.Captions.Add(c); };
+        controller.StatusChanged += st => { lock (s.Statuses) s.Statuses.Add(st); };
+        try
+        {
+            Console.WriteLine("\n== 1. 📷 attached, then spoken \"What word is written on my screen?\" ==");
+            controller.AttachScreenFrame(frame);
+            var r1 = await SpeakTurn(s, Path.Combine(dir, "05-what-is-on-my-screen.wav"));
+            Check(r1.Reply.Contains("pineapple", StringComparison.OrdinalIgnoreCase), "spoken question answered from the attached screenshot");
+
+            Console.WriteLine("\n== 2. 📷 attached, then typed \"What order number do you see?\" ==");
+            controller.AttachScreenFrame(frame);
+            var r2 = await TypeTurn(s, "What order number do you see on my screen?");
+            Check(r2.Reply.Contains("4471"), "typed question answered from the attached screenshot");
+
+            Console.WriteLine("\n== 3. Typed \"Look at my screen — what's the secret word?\" (Gemini asks to look; user picks a window) ==");
+            screen.Next = Buddy.Core.Vision.CaptureResult.Ok(frame);
+            var r3 = await TypeTurn(s, "Can you look at my screen and tell me what the secret word is?");
+            Check(screen.Picks == 1, "Gemini called look_at_screen and the picker was shown");
+            Check(r3.Reply.Contains("pineapple", StringComparison.OrdinalIgnoreCase), "answer uses the image returned in the tool result");
+
+            Console.WriteLine("\n== 4. Same request, but the user cancels the picker ==");
+            screen.Next = Buddy.Core.Vision.CaptureResult.Cancelled();
+            var r4 = await TypeTurn(s, "Look at my screen again and read me the heading at the top.");
+            Check(!r4.Reply.Contains("Shopping", StringComparison.OrdinalIgnoreCase) && !r4.Reply.Contains("Notepad", StringComparison.OrdinalIgnoreCase),
+                "after a cancel, Buddy does not invent screen content");
+
+            Console.WriteLine("\n== 5. Knowledge folder: \"What is my wifi router model, according to my notes?\" ==");
+            var r5 = await TypeTurn(s, "What is my wifi router model, according to my notes?");
+            Check(r5.Reply.Contains("4471"), "answer comes from the knowledge folder");
+
+            Console.WriteLine("\n== Usage reported by Gemini ==");
+            foreach (var line in File.ReadAllLines(Path.Combine(work, "logs", "buddy.log")).Where(l => l.Contains("Usage report") || l.Contains("look_at_screen") || l.Contains("search_knowledge")))
+                Console.WriteLine("   " + line[24..]);
+        }
+        finally
+        {
+            await controller.DisposeAsync();
+            store.Dispose();
+            knowledge.Dispose();
+        }
+    }
+
+    /// <summary>Sends one image file + question the way Buddy sends a typed question with a screenshot.</summary>
+    private static async Task AskImage(string file, string question, string? expect)
+    {
+        var key = new CredentialStore().Read() ?? throw new InvalidOperationException("No API key saved.");
+        await using var t = new GeminiLiveTransport(() => key);
+        await t.ConnectAsync(new LiveSessionConfig("gemini-3.8-live", "Answer in one short sentence.", "Kore", true, "", null), CancellationToken.None);
+        await t.SendTextWithImageAsync(question, await File.ReadAllBytesAsync(file), "image/jpeg", CancellationToken.None);
+        var reply = new System.Text.StringBuilder();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await foreach (var ev in t.Events.ReadAllAsync(cts.Token))
+        {
+            if (ev is OutputTranscriptEvent o) reply.Append(o.Text);
+            if (ev is TurnCompleteEvent or ClosedEvent) break;
+        }
+        Console.WriteLine($"   {Path.GetFileName(file)}: \"{reply.ToString().Trim()}\"");
+        if (expect is not null) Check(reply.ToString().Contains(expect, StringComparison.OrdinalIgnoreCase), $"Gemini read \"{expect}\" from the real capture");
+    }
+
+    private sealed class ScriptedScreen(Buddy.Core.Vision.ScreenFrame frame) : Buddy.Core.Vision.IScreenSource
+    {
+        public Buddy.Core.Vision.CaptureResult Next { get; set; } = Buddy.Core.Vision.CaptureResult.Ok(frame);
+        public int Picks;
+        public Task<Buddy.Core.Vision.CaptureResult> PickAndCaptureAsync(string reason, CancellationToken ct)
+        {
+            Picks++;
+            Console.WriteLine($"   [picker shown; reason: \"{reason}\"]");
+            return Task.FromResult(Next);
+        }
+        public Buddy.Core.Vision.CaptureResult CaptureShared() => Buddy.Core.Vision.CaptureResult.Ok(frame);
+        public bool IsLiveSharing => false;
+        public string? LiveShareLabel => null;
+        public void StopLiveShare() { }
+    }
+
+    private static (AudioFormatInfo, byte[]) ReadPcm16(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        int pos = 12;
+        while (pos + 8 <= bytes.Length)
+        {
+            var id = System.Text.Encoding.ASCII.GetString(bytes, pos, 4);
+            int size = BitConverter.ToInt32(bytes, pos + 4);
+            if (id == "data") return (new AudioFormatInfo(16000, 1, 16, false), bytes.AsSpan(pos + 8, size).ToArray());
+            pos += 8 + size + (size & 1);
+        }
+        throw new InvalidDataException(path);
     }
 
     private sealed record TurnResult(string Heard, string Reply, long FirstAudioMs);

@@ -20,6 +20,9 @@ public partial class MemoryWindow : Window
     {
         _host = host;
         InitializeComponent();
+        ThemeManager.Attach(this);
+        ProfileTab.Checked += (_, _) => { ProfilePanel.Visibility = Visibility.Visible; FactsPanel.Visibility = Visibility.Collapsed; };
+        FactsTab.Checked += (_, _) => { ProfilePanel.Visibility = Visibility.Collapsed; FactsPanel.Visibility = Visibility.Visible; };
         ProfileKeyBox.ItemsSource = ProfileKeys.All.Select(k => new KeyOption(k, ProfileKeys.Label(k))).ToList();
         ProfileKeyBox.SelectedIndex = 0;
         RefreshButton.Click += (_, _) => Refresh();
@@ -51,15 +54,26 @@ public partial class MemoryWindow : Window
         var store = Memory.Store;
         ProfileList.ItemsSource = store.GetProfile().Values
             .OrderBy(p => p.Key)
-            .Select(p => new ProfileRow(p.Key, ProfileKeys.Label(p.Key), p.Value, p.Source, p.UpdatedAt.ToLocalTime().ToString("g")))
+            .Select(p => new ProfileRow(p.Key, ProfileKeys.Label(p.Key), p.Value, Friendly(p.Source), p.UpdatedAt.ToLocalTime().ToString("g")))
             .ToList();
         FactList.ItemsSource = store.ListFacts(ShowSupersededBox.IsChecked == true, 1000)
             .Select(f => new FactRow(f.Id, Subjects.IsUser(f.Subject) ? "you" : f.Subject.Replace("person:", "").Replace('_', ' '),
-                f.Key.Replace('_', ' '), f.Value, f.Status, f.Source, f.UpdatedAt.ToLocalTime().ToString("g")))
+                f.Key.Replace('_', ' '), f.Value, f.Status == "superseded" ? "replaced" : "current", Friendly(f.Source), f.UpdatedAt.ToLocalTime().ToString("g")))
             .ToList();
-        InfoText.Text = $"Stored locally in {store.DatabasePath}. The file is not encrypted; it is protected by your Windows account permissions. " +
-                        "Deleting here also removes related recent-conversation context so the information does not come back.";
+        InfoText.Text = "Stored only on this PC (not encrypted; protected by your Windows account). " +
+                        "Deleting something here also removes it from recent conversation context, so it doesn't come back.";
+        InfoText.ToolTip = store.DatabasePath;
     }
+
+    private static string Friendly(string source) => source switch
+    {
+        MemorySources.UserStatement => "you said",
+        MemorySources.UserExplicit => "you asked",
+        MemorySources.UserCorrection => "you corrected",
+        MemorySources.SettingsUi => "you edited",
+        MemorySources.LocalRule => "you said",
+        _ => source,
+    };
 
     private void SetProfile()
     {

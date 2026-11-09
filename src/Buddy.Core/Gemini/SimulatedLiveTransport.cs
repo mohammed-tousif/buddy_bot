@@ -54,6 +54,21 @@ public sealed class SimulatedLiveTransport : ILiveTransport
 
     public ValueTask SendAudioStreamEndAsync(CancellationToken ct) => SendActivityEndAsync(ct);
 
+    public int VideoFramesReceived { get; private set; }
+
+    public ValueTask SendVideoFrameAsync(ReadOnlyMemory<byte> image, string mimeType, CancellationToken ct)
+    {
+        VideoFramesReceived++;
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask SendTextWithImageAsync(string text, ReadOnlyMemory<byte> image, string mimeType, CancellationToken ct)
+    {
+        VideoFramesReceived++;
+        _ = RespondAsync($"(screen attached, {image.Length / 1024} KB) " + text, 0);
+        return ValueTask.CompletedTask;
+    }
+
     public ValueTask SendTextAsync(string text, CancellationToken ct)
     {
         _ = RespondAsync(text, 0);

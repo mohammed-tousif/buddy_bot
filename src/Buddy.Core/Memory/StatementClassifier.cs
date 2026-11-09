@@ -151,6 +151,20 @@ public static partial class SecretDetector
         return ContainsSecretValue(value) || (quote is not null && ContainsSecretValue(quote));
     }
 
+    /// <summary>Replaces secret-looking substrings (API keys, tokens, card numbers, SSNs, IBANs) with "[redacted]".</summary>
+    public static string Redact(string text)
+    {
+        var t = KnownSecretFormat().Replace(text, "[redacted]");
+        t = UsSsn().Replace(t, "[redacted]");
+        t = Iban().Replace(t, "[redacted]");
+        t = DigitRun().Replace(t, m =>
+        {
+            var digits = new string(m.Value.Where(char.IsDigit).ToArray());
+            return digits.Length is >= 13 and <= 19 && Luhn(digits) ? "[redacted]" : m.Value;
+        });
+        return LongToken().Replace(t, m => m.Value.Any(char.IsDigit) && m.Value.Any(char.IsUpper) && m.Value.Any(char.IsLower) ? "[redacted]" : m.Value);
+    }
+
     public static bool ContainsSecretValue(string text)
     {
         if (KnownSecretFormat().IsMatch(text) || UsSsn().IsMatch(text) || Iban().IsMatch(text)) return true;

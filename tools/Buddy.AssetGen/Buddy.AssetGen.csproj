@@ -5,4 +5,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Buddy.Core\Buddy.Core.csproj" />
+  </ItemGroup>
 </Project>

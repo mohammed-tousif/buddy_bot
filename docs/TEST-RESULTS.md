@@ -101,7 +101,45 @@ Rendering comparison (same build, 42 s after start): hardware 83.3 MB private / 
 | Capture exclusion | display affinity `0x11` (`WDA_EXCLUDEFROMCAPTURE`) by default, `0x0` when disabled |
 | Hotkey | `Ctrl+Alt+Space` was already taken on this machine → default changed to `Ctrl+Alt+B` (registered OK) |
 
+## 5b. Screen, knowledge and new UI (2026-11-09/10)
+
+**Protocol probe (raw Gemini Live)** — which way of sending a screen image actually reaches `gemini-3.8-live`:
+
+| Delivery | Result |
+|---|---|
+| frame inside a push-to-talk activity | ✅ "The secret word … is PINEAPPLE" |
+| typed text + image in one `clientContent` turn | ✅ |
+| image inside the `look_at_screen` tool result (`parts.inlineData`) | ✅ |
+| frame sent loosely before typed text / alongside a tool response | ❌ ignored — once the model even invented "sunflower" |
+
+Buddy uses only the three working paths.
+
+**Live scenario through the real controller** (`Buddy.LiveCheck vision`) — 13/13 checks:
+screenshot + spoken question → "PINEAPPLE"; screenshot + typed question → "4471"; Gemini asked to look by itself →
+picker shown → "PINEAPPLE"; picker cancelled → "I can't see the heading because you chose not to share your screen";
+knowledge folder → "According to your notes, your wifi router model is a Netgear ZX-4471". A first run showed Gemini
+reusing an older screenshot as "your screen"; screenshots are now one-shot (fresh session after a screenshot turn).
+A screenshot adds roughly 300–700 prompt tokens.
+
+**Real capture on this PC** (`Buddy.exe --capture-selftest`, Buddy's own test window only): window capture 784×367 in
+29 ms → Gemini read "MARIGOLD 8642"; screen-region capture 800×375 in 17 ms → read correctly; a "PayPal Checkout"
+title was blocked; a closed window reported `TargetGone`. During one run the whole-screen check refused because a
+banking/payment-titled window was open behind the test window — the conservative rule working as designed.
+
+**UI** — rendered off-screen with `Buddy.exe --render-ui <dir>` (light and dark, sample data, fake picker entries) and
+reviewed: settings pages, chat, memory, picker, ring, eye poses. Bugs found and fixed this way: drop-downs showed raw
+record text; preview cropping.
+
+**Unit tests:** 87/87 (adds capture policy, change detection, frame queueing, protocol shapes, tool catalog,
+knowledge index caps/skips/redaction/incremental updates, screenshot routing, one-shot sessions, live sharing).
+
+**Performance after these changes** (Release, simulated, 60 s idle + 15 sessions): idle **66 MB** private, **0.08 %**
+CPU; 65 MB after 15 sessions (no growth). Not measured: CPU while the mouse moves near Buddy (30 Hz eye mode).
+
 ## 6. Not verified (needs a person at the machine)
+
+* Clicking Buddy to open the ring, holding Talk in the ring, eyes following your real mouse.
+* "Look at my screen" and live sharing with your real windows (the picker lists them; nothing was captured here).
 
 Screen control was declined for this session, so these were **not** checked visually or by hand:
 

@@ -87,6 +87,12 @@ public sealed class GeminiLiveTransport : ILiveTransport
     public ValueTask SendActivityEndAsync(CancellationToken ct) => SendRawAsync(LiveMessageWriter.ActivityEnd(), ct);
     public ValueTask SendAudioStreamEndAsync(CancellationToken ct) => SendRawAsync(LiveMessageWriter.AudioStreamEnd(), ct);
     public ValueTask SendTextAsync(string text, CancellationToken ct) => SendRawAsync(LiveMessageWriter.Text(text), ct);
+    public ValueTask SendVideoFrameAsync(ReadOnlyMemory<byte> image, string mimeType, CancellationToken ct) => SendRawAsync(LiveMessageWriter.Video(image, mimeType), ct);
+
+    public ValueTask SendTextWithImageAsync(string text, ReadOnlyMemory<byte> image, string mimeType, CancellationToken ct) => SendRawAsync(LiveMessageWriter.TextWithImage(text, image, mimeType), ct);
+
+    /// <summary>Sends an already-serialized client message (protocol probes in tools/Buddy.LiveCheck).</summary>
+    public ValueTask SendRawJsonAsync(byte[] json, CancellationToken ct) => SendRawAsync(json, ct);
     public ValueTask SendToolResponseAsync(IReadOnlyList<FunctionResponse> responses, CancellationToken ct) => SendRawAsync(LiveMessageWriter.ToolResponse(responses), ct);
 
     private async ValueTask SendRawAsync(byte[] payload, CancellationToken ct)

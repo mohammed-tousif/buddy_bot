@@ -140,6 +140,21 @@ Protected: the API key (Credential Manager, DPAPI-backed, per user); logs (no au
 Not protected against: malware or other software running as the same Windows user, which can read `memory.db` — the
 file is plain SQLite and is documented as such. Memory text injected into prompts is treated as data.
 
+## Screen and knowledge
+
+* `IScreenSource` (Core) is implemented by `ScreenService` (App). Every on-demand capture opens the picker
+  (`ScreenPickerWindow`, itself excluded from capture). Capture = `PrintWindow(PW_RENDERFULLCONTENT)` for a window or
+  `BitBlt` for a display, downscaled to ≤1600 px JPEG in memory. `CapturePolicy` refuses password managers and
+  banking/payment titles on every frame (titles change); a display is refused while any visible window on it is.
+* Delivery (verified live): inside the push-to-talk activity (`realtimeInput.video`), as `clientContent` image+text for
+  typed questions, or inside the `look_at_screen` tool result. After a screenshot turn the next turn uses a fresh
+  session, so old images never linger. Live sharing: ≤1 fps while the user speaks, unchanged frames skipped
+  (16×9 thumbnail diff), auto-stop timer, stopped on hide/lock.
+* `KnowledgeIndex`: separate `knowledge.db` (FTS5) for one user-chosen folder; allow-listed formats, size cap,
+  sensitive-file skip list, secret redaction, incremental by size+mtime. `search_knowledge` returns ≤5 excerpts
+  (≤1800 chars).
+* `ToolCatalog` declares screen/knowledge tools only when available.
+
 ## Desktop integration
 
 * `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, `WM_MOUSEACTIVATE → MA_NOACTIVATE`, `Topmost`, `ShowActivated=False`.
@@ -149,6 +164,13 @@ file is plain SQLite and is documented as such. Memory text injected into prompt
   the primary monitor's right edge if that monitor is gone; re-checked on `WM_DISPLAYCHANGE`, work-area changes and
   `WM_DPICHANGED`.
 * Size 50–200 % via a layout transform, anchored on the sprite centre; dot mode keeps the same anchor.
+* Click (no drag) opens `RingMenu`: a separate tiny layered, never-activated window created on demand and closed
+  afterwards; items fan out on an arc toward the screen centre when a full circle would not fit.
+* Eyes: awake sprites are drawn without eyes; `EyesView` draws them live from `BuddyRig` (shared with the asset
+  generator). `EyeTracker` polls the cursor 4×/s when far and ~30×/s within ~300 DIP, re-rendering only on change,
+  and stops while asleep, offline, hidden or collapsed. Blinking moved from sprites to the overlay.
+* Theme: `Themes/Light.xaml` / `Dark.xaml` + `Controls.xaml` (Fluent-style templates); `ThemeManager` follows the
+  Windows app theme (`ImmersiveColorSet`) and sets dark title bars.
 * `WDA_EXCLUDEFROMCAPTURE` keeps the pet out of screenshots/recordings/screen sharing.
 * Tray icon via `Shell_NotifyIcon` with a native popup menu (re-added on `TaskbarCreated`); global hotkey via
   `RegisterHotKey` + key-state polling for release (no keyboard hook); session lock via WTS notifications;

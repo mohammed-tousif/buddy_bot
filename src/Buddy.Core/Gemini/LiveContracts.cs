@@ -29,7 +29,8 @@ public sealed class LiveException(LiveError error) : Exception(error.Message)
 }
 
 public sealed record FunctionCall(string Id, string Name, JsonElement Args);
-public sealed record FunctionResponse(string Id, string Name, object Response);
+/// <summary>A tool result; <paramref name="Image"/> is attached as an inline part (verified to reach gemini-3.8-live).</summary>
+public sealed record FunctionResponse(string Id, string Name, object Response, byte[]? Image = null, string? ImageMime = null);
 
 public sealed record UsageInfo(int PromptTokens, int ResponseTokens, int TotalTokens, int ToolUsePromptTokens, int ThoughtsTokens);
 
@@ -55,7 +56,8 @@ public sealed record LiveSessionConfig(
     string Voice,
     bool ManualActivity,
     string ToolsJson,
-    string? ResumptionHandle);
+    string? ResumptionHandle,
+    bool TurnIncludesAllInput = true);
 
 /// <summary>One live connection. Create a new instance per connection; connections are not assumed to last.</summary>
 public interface ILiveTransport : IAsyncDisposable
@@ -69,6 +71,10 @@ public interface ILiveTransport : IAsyncDisposable
     ValueTask SendActivityEndAsync(CancellationToken ct);
     ValueTask SendAudioStreamEndAsync(CancellationToken ct);
     ValueTask SendTextAsync(string text, CancellationToken ct);
+    /// <summary>One screen frame (JPEG/PNG), used inside a voice activity. The Live API accepts at most one frame per second.</summary>
+    ValueTask SendVideoFrameAsync(ReadOnlyMemory<byte> image, string mimeType, CancellationToken ct);
+    /// <summary>A typed message with a screenshot in the same user turn (frames sent loosely before typed text are ignored).</summary>
+    ValueTask SendTextWithImageAsync(string text, ReadOnlyMemory<byte> image, string mimeType, CancellationToken ct);
     ValueTask SendToolResponseAsync(IReadOnlyList<FunctionResponse> responses, CancellationToken ct);
     Task CloseAsync();
 }

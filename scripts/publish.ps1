@@ -15,7 +15,8 @@ Copy-Item (Join-Path $PSScriptRoot "install.ps1"), (Join-Path $PSScriptRoot "uni
 $size = (Get-ChildItem $out -Recurse | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Published to {0} ({1:0.0} MB, self-contained={2})" -f $out, $size, $sc)
 
-$zip = Join-Path $root ("publish\BuddyBot-0.1.0-win-x64" + $(if ($SelfContained) { "-selfcontained" } else { "" }) + ".zip")
+$version = ([xml](Get-Content (Join-Path $root "Directory.Build.props"))).Project.PropertyGroup.Version
+$zip = Join-Path $root ("publish\BuddyBot-$version-win-x64" + $(if ($SelfContained) { "-selfcontained" } else { "" }) + ".zip")
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path (Join-Path $out "*") -DestinationPath $zip
 Write-Host "Zip: $zip"

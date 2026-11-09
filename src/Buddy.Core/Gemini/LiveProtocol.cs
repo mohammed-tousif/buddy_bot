@@ -57,6 +57,8 @@ public static class LiveMessageWriter
             }
             w.WriteEndObject();
             w.WriteString("activityHandling", "START_OF_ACTIVITY_INTERRUPTS");
+            // Screen frames may arrive just before a push-to-talk turn or a typed message; include them in the turn.
+            if (config.TurnIncludesAllInput) w.WriteString("turnCoverage", "TURN_INCLUDES_ALL_INPUT");
             w.WriteEndObject();
 
             w.WriteStartObject("inputAudioTranscription");
@@ -84,6 +86,39 @@ public static class LiveMessageWriter
         w.WriteBase64String("data", pcm16k.Span);
         w.WriteString("mimeType", "audio/pcm;rate=16000");
         w.WriteEndObject();
+        w.WriteEndObject();
+    });
+
+    public static byte[] Video(ReadOnlyMemory<byte> image, string mimeType) => Write(w =>
+    {
+        w.WriteStartObject("realtimeInput");
+        w.WriteStartObject("video");
+        w.WriteBase64String("data", image.Span);
+        w.WriteString("mimeType", mimeType);
+        w.WriteEndObject();
+        w.WriteEndObject();
+    });
+
+    public static byte[] TextWithImage(string text, ReadOnlyMemory<byte> image, string mimeType) => Write(w =>
+    {
+        w.WriteStartObject("clientContent");
+        w.WriteStartArray("turns");
+        w.WriteStartObject();
+        w.WriteString("role", "user");
+        w.WriteStartArray("parts");
+        w.WriteStartObject();
+        w.WriteStartObject("inlineData");
+        w.WriteString("mimeType", mimeType);
+        w.WriteBase64String("data", image.Span);
+        w.WriteEndObject();
+        w.WriteEndObject();
+        w.WriteStartObject();
+        w.WriteString("text", text);
+        w.WriteEndObject();
+        w.WriteEndArray();
+        w.WriteEndObject();
+        w.WriteEndArray();
+        w.WriteBoolean("turnComplete", true);
         w.WriteEndObject();
     });
 
@@ -115,6 +150,17 @@ public static class LiveMessageWriter
             w.WriteString("name", r.Name);
             w.WritePropertyName("response");
             JsonSerializer.Serialize(w, r.Response, r.Response.GetType());
+            if (r.Image is { Length: > 0 } image)
+            {
+                w.WriteStartArray("parts");
+                w.WriteStartObject();
+                w.WriteStartObject("inlineData");
+                w.WriteString("mimeType", r.ImageMime ?? "image/jpeg");
+                w.WriteBase64String("data", image);
+                w.WriteEndObject();
+                w.WriteEndObject();
+                w.WriteEndArray();
+            }
             w.WriteEndObject();
         }
         w.WriteEndArray();

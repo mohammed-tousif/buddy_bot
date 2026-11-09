@@ -16,6 +16,8 @@ public partial class SettingsWindow : Window
     {
         _host = host;
         InitializeComponent();
+        ThemeManager.Attach(this);
+        Nav.SelectionChanged += (_, _) => ShowPage((Nav.SelectedItem as System.Windows.Controls.ListBoxItem)?.Tag as string ?? "General");
         Load(host.Settings);
         SaveButton.Click += (_, _) => Save();
         CloseButton.Click += (_, _) => Close();
@@ -34,6 +36,26 @@ public partial class SettingsWindow : Window
             if (IsLoaded) _host.PreviewPetScale(e.NewValue / 100.0);
         };
         Closed += (_, _) => { if (!_scaleSaved) _host.PreviewPetScale(_host.Settings.PetScale); };
+        BrowseFolderButton.Click += async (_, _) =>
+        {
+            var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Choose the folder Buddy may search" };
+            if (dialog.ShowDialog(this) != true) return;
+            FolderBox.Text = dialog.FolderName;
+            _host.Settings.KnowledgeFolder = dialog.FolderName;
+            _host.ScheduleSave();
+            await ReindexAsync();
+        };
+        ClearFolderButton.Click += (_, _) =>
+        {
+            FolderBox.Text = "";
+            _host.Settings.KnowledgeFolder = null;
+            _host.ScheduleSave();
+            _host.ClearKnowledge();
+            _host.Controller?.ApplySettings();
+            UpdateKnowledgeStatus("Folder removed and index deleted.");
+        };
+        ReindexButton.Click += async (_, _) => await ReindexAsync();
+        ClearIndexButton.Click += (_, _) => { _host.ClearKnowledge(); UpdateKnowledgeStatus("Index deleted."); };
         CaptionsBox.Checked += (_, _) => UserCaptionsBox.IsEnabled = true;
         CaptionsBox.Unchecked += (_, _) => UserCaptionsBox.IsEnabled = false;
     }
@@ -63,6 +85,13 @@ public partial class SettingsWindow : Window
         ScaleSlider.Value = Math.Round(AppSettings.ClampScale(s.PetScale) * 100);
         ScaleText.Text = $"{ScaleSlider.Value:0}%";
         CaptureBox.IsChecked = s.ExcludeFromCapture;
+        ScreenToolBox.IsChecked = s.AllowScreenTool;
+        BlockPwBox.IsChecked = s.BlockPasswordManagers;
+        BlockBankBox.IsChecked = s.BlockBanking;
+        LiveMinutesBox.Text = s.LiveShareMinutes.ToString();
+        FolderBox.Text = s.KnowledgeFolder ?? "";
+        CapBox.Text = s.KnowledgeCapMB.ToString();
+        UpdateKnowledgeStatus();
 
         try
         {
@@ -86,6 +115,41 @@ public partial class SettingsWindow : Window
                 Line("summary_local", "Summaries (local, no model cost)")) + "\nToken counts are Gemini's own usage reports; this is not a bill.";
         }
         PathsText.Text = $"Data folder: {_host.Paths.Root}";
+    }
+
+    public void ShowPage(string page)
+    {
+        var navItem = Nav.Items.OfType<System.Windows.Controls.ListBoxItem>().FirstOrDefault(i => (string)i.Tag == page);
+        if (navItem is not null && !ReferenceEquals(Nav.SelectedItem, navItem)) { Nav.SelectedItem = navItem; return; } // re-enters via SelectionChanged
+        foreach (var (name, panel) in new[] { ("General", PageGeneral), ("Conversation", PageConversation), ("Screen", PageScreen),
+                     ("Knowledge", PageKnowledge), ("Memory", PageMemory), ("Appearance", PageAppearance), ("Usage", PageUsage) })
+            panel.Visibility = name == page ? Visibility.Visible : Visibility.Collapsed;
+        Scroller.ScrollToTop();
+    }
+
+    private async Task ReindexAsync()
+    {
+        if (string.IsNullOrEmpty(_host.Settings.KnowledgeFolder)) { UpdateKnowledgeStatus("Choose a folder first."); return; }
+        if (int.TryParse(CapBox.Text, out var cap)) _host.Settings.KnowledgeCapMB = Math.Clamp(cap, 1, 2048);
+        ReindexButton.IsEnabled = false;
+        KnowledgeStatus.Text = "Indexing…";
+        try
+        {
+            var r = await _host.ReindexKnowledgeAsync(m => KnowledgeStatus.Text = m);
+            UpdateKnowledgeStatus(r is null ? null :
+                $"Done: {r.Added} added, {r.Updated} updated, {r.Removed} removed, {r.Unchanged} unchanged, {r.Skipped} skipped." + (r.CapReached ? " Size cap reached — some files were not indexed." : ""));
+        }
+        finally { ReindexButton.IsEnabled = true; }
+    }
+
+    private void UpdateKnowledgeStatus(string? headline = null)
+    {
+        var stats = _host.Knowledge?.Stats();
+        var line = stats is null || stats.Files == 0
+            ? "Nothing indexed."
+            : $"{stats.Files} file(s), {stats.TextBytes / 1024.0 / 1024.0:0.0} MB of text" +
+              (stats.LastIndexed is { } t ? $", indexed {t.ToLocalTime():g}" : "");
+        KnowledgeStatus.Text = headline is null ? line : headline + "\n" + line;
     }
 
     private void UpdateKeyStatus() =>
@@ -140,6 +204,11 @@ public partial class SettingsWindow : Window
         s.GpuRendering = GpuBox.IsChecked == true;
         s.PetScale = AppSettings.ClampScale(ScaleSlider.Value / 100.0);
         s.ExcludeFromCapture = CaptureBox.IsChecked == true;
+        s.AllowScreenTool = ScreenToolBox.IsChecked == true;
+        s.BlockPasswordManagers = BlockPwBox.IsChecked == true;
+        s.BlockBanking = BlockBankBox.IsChecked == true;
+        s.LiveShareMinutes = int.TryParse(LiveMinutesBox.Text, out var liveMin) ? Math.Clamp(liveMin, 1, 120) : s.LiveShareMinutes;
+        s.KnowledgeCapMB = int.TryParse(CapBox.Text, out var capMb) ? Math.Clamp(capMb, 1, 2048) : s.KnowledgeCapMB;
         _scaleSaved = true;
         s.InputDeviceId = InputBox.SelectedItem is AudioDevice { Id.Length: > 0 } inDev ? inDev.Id : null;
         s.OutputDeviceId = OutputBox.SelectedItem is AudioDevice { Id.Length: > 0 } outDev ? outDev.Id : null;

@@ -37,6 +37,8 @@ internal sealed class SystemMessageWindow : IDisposable
     public event Action<int>? Hotkey;
     public event Action? DisplayChanged;
     public event Action<bool>? SessionLockChanged;
+    /// <summary>Windows light/dark app mode changed.</summary>
+    public event Action? ThemeChanged;
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
@@ -55,6 +57,9 @@ internal sealed class SystemMessageWindow : IDisposable
                 break;
             case Native.WM_SETTINGCHANGE when (int)wParam == Native.SPI_SETWORKAREA:
                 DisplayChanged?.Invoke();
+                break;
+            case Native.WM_SETTINGCHANGE when lParam != IntPtr.Zero && Marshal.PtrToStringUni(lParam) == "ImmersiveColorSet":
+                ThemeChanged?.Invoke();
                 break;
             case Native.WM_WTSSESSION_CHANGE:
                 if ((int)wParam == Native.WTS_SESSION_LOCK) SessionLockChanged?.Invoke(true);
