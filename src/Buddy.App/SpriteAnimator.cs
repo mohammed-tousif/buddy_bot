@@ -116,8 +116,8 @@ internal sealed class SpriteAnimator
 }
 
 /// <summary>
-/// Moves the pupils toward the mouse when it is within ~300 DIP of Buddy, glances around on its own otherwise, and
-/// blinks every few seconds. Polls the cursor 4×/s while it is far and ~30×/s while it is near; stops completely
+/// Moves the eyes toward the mouse when it is within ~300 DIP of Buddy, glances around on its own otherwise, and
+/// blinks every few seconds, and smiles while the mouse is on him. Polls the cursor 4×/s while it is far and ~30×/s while it is near; stops completely
 /// while Buddy is asleep, offline, hidden or shrunk to a dot.
 /// </summary>
 internal sealed class EyeTracker
@@ -153,6 +153,7 @@ internal sealed class EyeTracker
             _timer.Stop();
             _blinkStep = -1;
             _eyes.Openness = 1;
+            _eyes.Petted = false;
         }
     }
 
@@ -162,9 +163,12 @@ internal sealed class EyeTracker
         if (Interop.Native.GetCursorPos(out var p) && PresentationSource.FromVisual(_eyes) is { } source)
         {
             double dpi = source.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
-            var mid = _eyes.PointToScreen(new Point(_eyes.ActualWidth / 2, _eyes.ActualHeight * 0.48));
+            var mid = _eyes.PointToScreen(new Point(_eyes.ActualWidth / 2, _eyes.ActualHeight * 0.59));
             var toCursor = new Vector(p.X - mid.X, p.Y - mid.Y);
             near = toCursor.Length <= RangeDip * dpi;
+            // On-screen width of the sprite (includes the size setting); the helmet's radius is about 0.3 of it.
+            double width = _eyes.PointToScreen(new Point(_eyes.ActualWidth, 0)).X - _eyes.PointToScreen(new Point(0, 0)).X;
+            _eyes.Petted = toCursor.Length <= width * 0.3;
             if (near)
             {
                 // Direction from Buddy's face to the cursor; full deflection once the cursor is ~60 px away.
@@ -173,6 +177,10 @@ internal sealed class EyeTracker
                 if (dir.Length > 0.001) dir.Normalize();
                 _target = dir * Buddy.Core.Desktop.BuddyRig.MaxLook * strength;
             }
+        }
+        else
+        {
+            _eyes.Petted = false;
         }
         var posed = new Vector(_eyes.Pose.LookX, _eyes.Pose.LookY);
         if (!near && posed.Length > 0)

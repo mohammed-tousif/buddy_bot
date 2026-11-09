@@ -51,6 +51,7 @@ public partial class PetWindow : Window
             _eyesLive = pose is not null;
             Eyes.Visibility = _eyesLive ? Visibility.Visible : Visibility.Collapsed;
             if (pose is { } p) Eyes.Pose = p;
+            Eyes.Dim = _animator!.Animation == PetAnimation.Muted;
             UpdateAnimatorPause();
         };
         _scale = AppSettings.ClampScale(host.Settings.PetScale);
@@ -126,8 +127,8 @@ public partial class PetWindow : Window
         SetRenderingPaused(true);
         var shots = new (PetAnimation Anim, Vector Look, string Label)[]
         {
-            (PetAnimation.Idle, new Vector(3.6, 0), "looks right"),
-            (PetAnimation.Idle, new Vector(-2.5, -2.5), "looks up-left"),
+            (PetAnimation.Idle, new Vector(5, 0), "looks right"),
+            (PetAnimation.Idle, new Vector(-3.5, -3.5), "looks up-left"),
             (PetAnimation.Listening, new Vector(0, 3.2), "listening"),
             (PetAnimation.Speaking, new Vector(-3, 1), "speaking"),
             (PetAnimation.Waiting, new Vector(2.5, -2.5), "thinking"),
@@ -458,11 +459,11 @@ public partial class PetWindow : Window
         {
             PetAnimation.Listening => Color.FromRgb(0x2E, 0xCC, 0x71),
             PetAnimation.Waiting => Color.FromRgb(0xF5, 0xB0, 0x41),
-            PetAnimation.Speaking => Color.FromRgb(0x2A, 0xA8, 0xD8),
+            PetAnimation.Speaking => Color.FromRgb(0x3B, 0x82, 0xF6),
             PetAnimation.Muted => Color.FromRgb(0xE7, 0x4C, 0x3C),
             PetAnimation.Offline => Color.FromRgb(0x95, 0xA5, 0xA6),
             PetAnimation.Sleeping => Color.FromRgb(0x7F, 0x9C, 0xC0),
-            _ => Color.FromRgb(0x23, 0x9E, 0x8A),
+            _ => Color.FromRgb(0x1F, 0xB3, 0xCB),
         };
         DotColor.Color = color;
         DotGlow.Fill = new SolidColorBrush(color);

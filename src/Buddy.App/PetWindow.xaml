@@ -66,12 +66,12 @@
 
         <!-- Collapsed: a small status dot. Click to expand, drag to move. -->
         <Grid x:Name="DotView" Width="34" Height="34" Visibility="Collapsed" Cursor="Hand" Background="Transparent">
-            <Ellipse x:Name="DotGlow" Width="30" Height="30" Opacity="0.35" Fill="#FF63E4C9"/>
+            <Ellipse x:Name="DotGlow" Width="30" Height="30" Opacity="0.35" Fill="#FF58ECEF"/>
             <Ellipse x:Name="Dot" Width="20" Height="20" Stroke="#CCFFFFFF" StrokeThickness="2">
                 <Ellipse.Fill>
                     <RadialGradientBrush GradientOrigin="0.35,0.3">
-                        <GradientStop x:Name="DotLight" Color="#FFC9FFF3" Offset="0"/>
-                        <GradientStop x:Name="DotColor" Color="#FF239E8A" Offset="1"/>
+                        <GradientStop x:Name="DotLight" Color="#FFC8FFFC" Offset="0"/>
+                        <GradientStop x:Name="DotColor" Color="#FF1FB3CB" Offset="1"/>
                     </RadialGradientBrush>
                 </Ellipse.Fill>
             </Ellipse>

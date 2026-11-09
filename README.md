@@ -1,6 +1,6 @@
 # Buddy — a lightweight Gemini desktop companion for Windows
 
-Buddy is a small animated spirit that lives at the right edge of your screen, talks with you through the
+Buddy is a small glowing robot helmet that lives at the right edge of your screen, talks with you through the
 **Gemini Live API**, and **remembers you** across restarts — while staying economical (≈60 MB private memory and
 ≈0.1 % CPU when idle, no AI connection open while idle).
 
@@ -22,7 +22,7 @@ Buddy is a small animated spirit that lives at the right edge of your screen, ta
 | No taskbar/Alt+Tab entry, never steals focus, click-through transparent areas | Implemented · styles verified (`WS_EX_TOOLWINDOW`, `WS_EX_NOACTIVATE`); click-through needs your manual check |
 | Size slider 50–200 % (live preview) + menu presets; shrink to a status dot and click to expand | Implemented · geometry verified · click/drag feel needs your manual check |
 | Click Buddy → ring of options around him (talk, mic, speaker, stop, look, live share, type, shrink, memory, settings); arcs away from screen edges | Implemented · layout rendered and reviewed off-screen · click feel needs your manual check |
-| Eyes follow the mouse within ~300 px (pupils roll toward it), glance around otherwise, blink | Implemented as a live vector overlay · poses rendered and reviewed · CPU while the mouse moves nearby not measured |
+| Glowing visor eyes follow the mouse within ~300 px, glance around otherwise, blink, and turn into smiling arcs while he speaks or the mouse is on him | Implemented as a live vector overlay · poses rendered and reviewed · CPU while the mouse moves nearby not measured |
 | Look at my screen (you pick the window/screen each time) · live screen sharing while you talk · Gemini can ask to look | Implemented · **live-tested** with a test image and with real captures of a test window · password-manager & banking windows blocked |
 | Knowledge folder: Buddy searches one folder you choose (local FTS index with a size cap) | Implemented · unit-tested · **live-tested** |
 | Fluent design, light/dark follows Windows; selectable/copyable chat text | Implemented · light and dark renders reviewed |

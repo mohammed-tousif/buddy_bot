@@ -166,8 +166,9 @@ file is plain SQLite and is documented as such. Memory text injected into prompt
 * Size 50–200 % via a layout transform, anchored on the sprite centre; dot mode keeps the same anchor.
 * Click (no drag) opens `RingMenu`: a separate tiny layered, never-activated window created on demand and closed
   afterwards; items fan out on an arc toward the screen centre when a full circle would not fit.
-* Eyes: awake sprites are drawn without eyes; `EyesView` draws them live from `BuddyRig` (shared with the asset
-  generator). `EyeTracker` polls the cursor 4×/s when far and ~30×/s within ~300 DIP, re-rendering only on change,
+* Eyes: awake sprites are drawn without eyes; `EyesView` draws glowing eyes on the dark visor live from `BuddyRig`
+  (shared with the asset generator): ovals that slide toward the cursor, smiling arcs while speaking or while the
+  mouse is on him, dimmed when muted. `EyeTracker` polls the cursor 4×/s when far and ~30×/s within ~300 DIP, re-rendering only on change,
   and stops while asleep, offline, hidden or collapsed. Blinking moved from sprites to the overlay.
 * Theme: `Themes/Light.xaml` / `Dark.xaml` + `Controls.xaml` (Fluent-style templates); `ThemeManager` follows the
   Windows app theme (`ImmersiveColorSet`) and sets dark title bars.

@@ -5,20 +5,22 @@ using Buddy.Core.Desktop;
 namespace Buddy.App;
 
 /// <summary>
-/// Buddy's live eyes: two white eyes with dark pupils drawn directly with a DrawingContext over the eyeless body
-/// sprite. Pupils roll toward <see cref="Look"/>; <see cref="Openness"/> drives blinking. No child elements and
-/// frozen brushes; it only re-renders when the pose, look or openness actually changes.
+/// Buddy's live eyes: two glowing shapes drawn directly with a DrawingContext on the dark visor of the eyeless body
+/// sprite. Open eyes are ovals that slide toward <see cref="Look"/> (with a bright spot that rolls further the same
+/// way); smiling eyes are arcs (while speaking, or while the mouse is on him). <see cref="Openness"/> drives blinking.
+/// No child elements and frozen brushes; it only re-renders when something actually changes.
 /// </summary>
 internal sealed class EyesView : FrameworkElement
 {
-    private static readonly Brush Sclera = Freeze(new SolidColorBrush(Colors.White));
-    private static readonly Pen ScleraEdge = Freeze(new Pen(Freeze(new SolidColorBrush(Color.FromArgb(70, 0, 40, 40))), 1));
-    private static readonly Brush Glint = Freeze(new SolidColorBrush(Colors.White));
-    private static readonly Brush SoftGlint = Freeze(new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)));
-    private Brush _pupil = Freeze(new SolidColorBrush(Color.FromRgb(0x1F, 0x2B, 0x40)));
+    private sealed record Paint(Brush Core, Brush Halo, Brush Spot, Pen Arc, Pen ArcHalo);
+
+    private static readonly Paint Bright = Make(Color.FromRgb(0x7D, 0xF9, 0xFF), 64, 215);
+    private static readonly Paint Dimmed = Make(Color.FromRgb(0xA6, 0xC6, 0xCC), 34, 110);
+
     private EyePose _pose = BuddyRig.Idle(0);
     private Vector _look;
     private double _openness = 1;
+    private bool _dim, _petted;
 
     public EyesView() => IsHitTestVisible = false;
 
@@ -28,7 +30,7 @@ internal sealed class EyesView : FrameworkElement
         set { if (value != _pose) { _pose = value; InvalidateVisual(); } }
     }
 
-    /// <summary>Pupil offset in sprite pixels (clamped to <see cref="BuddyRig.MaxLook"/>).</summary>
+    /// <summary>Eye offset in sprite pixels (clamped to <see cref="BuddyRig.MaxLook"/>).</summary>
     public Vector Look
     {
         get => _look;
@@ -47,17 +49,18 @@ internal sealed class EyesView : FrameworkElement
         set { value = Math.Clamp(value, 0.08, 1); if (Math.Abs(value - _openness) > 0.001) { _openness = value; InvalidateVisual(); } }
     }
 
-    public void SetPupilColor(Color c)
+    /// <summary>Greyed-out eyes (muted).</summary>
+    public bool Dim
     {
-        _pupil = Freeze(new SolidColorBrush(c));
-        InvalidateVisual();
+        get => _dim;
+        set { if (value != _dim) { _dim = value; InvalidateVisual(); } }
     }
 
-    /// <summary>Screen-independent eye centre in this element's coordinates (DIPs).</summary>
-    public Point EyeCenter(int side)
+    /// <summary>The mouse is on Buddy: he smiles.</summary>
+    public bool Petted
     {
-        double k = ActualWidth / BuddyRig.FrameSize;
-        return new Point((BuddyRig.CenterX + side * BuddyRig.EyeOffsetX) * k, BuddyRig.EyeCenterY(_pose) * k);
+        get => _petted;
+        set { if (value != _petted) { _petted = value; InvalidateVisual(); } }
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -65,22 +68,49 @@ internal sealed class EyesView : FrameworkElement
         if (ActualWidth <= 0) return;
         double k = ActualWidth / BuddyRig.FrameSize;
         dc.PushTransform(new ScaleTransform(k, k));
+        var paint = _dim ? Dimmed : Bright;
+        double s = _pose.Scale;
         double open = _pose.Open * _openness;
-        double ey = BuddyRig.EyeCenterY(_pose);
+        bool happy = _pose.Happy || (_petted && !_dim);
+        double ey = BuddyRig.EyeCenterY(_pose) + _look.Y;
         foreach (int side in stackalloc int[] { -1, 1 })
         {
-            double ex = BuddyRig.CenterX + side * BuddyRig.EyeOffsetX;
-            double s = _pose.Scale;
-            var scleraGeo = new EllipseGeometry(new Point(ex, ey), BuddyRig.ScleraRx * s, Math.Max(1.4, BuddyRig.ScleraRy * s * open));
-            dc.DrawGeometry(Sclera, ScleraEdge, scleraGeo);
-            dc.PushClip(scleraGeo);
-            var c = new Point(ex + _look.X, ey + _look.Y * open);
-            dc.DrawEllipse(_pupil, null, c, BuddyRig.PupilRx * s, BuddyRig.PupilRy * s);
-            dc.DrawEllipse(Glint, null, new Point(c.X - 2.2 * s, c.Y - 3.2 * s), 2.3 * s, 2.3 * s);
-            dc.DrawEllipse(SoftGlint, null, new Point(c.X + 2.4 * s, c.Y + 2.8 * s), 1.1 * s, 1.1 * s);
-            dc.Pop();
+            double ex = BuddyRig.CenterX + side * BuddyRig.EyeOffsetX + _look.X;
+            if (happy)
+            {
+                double w = BuddyRig.ArcHalfWidth * s;
+                var arc = new StreamGeometry();
+                using (var g = arc.Open())
+                {
+                    g.BeginFigure(new Point(ex - w, ey + 4 * s), false, false);
+                    g.QuadraticBezierTo(new Point(ex, ey - 12 * s), new Point(ex + w, ey + 4 * s), true, true);
+                }
+                dc.DrawGeometry(null, paint.ArcHalo, arc);
+                dc.DrawGeometry(null, paint.Arc, arc);
+                continue;
+            }
+            double rx = BuddyRig.EyeRx * s, ry = Math.Max(1.5, BuddyRig.EyeRy * s * open);
+            var c = new Point(ex, ey);
+            dc.DrawEllipse(paint.Halo, null, c, rx + 3.5, ry + 3.5);
+            dc.DrawEllipse(paint.Core, null, c, rx, ry);
+            if (ry > 4)
+            {
+                // The bright spot leans further toward where he is looking, so the eye seems to roll.
+                var spot = new Point(ex + _look.X * 0.45, ey + _look.Y * 0.45 * open);
+                dc.DrawEllipse(paint.Spot, null, spot, rx * 0.42, ry * 0.42);
+            }
         }
         dc.Pop();
+    }
+
+    private static Paint Make(Color core, byte haloAlpha, byte spotAlpha)
+    {
+        var coreBrush = Freeze(new SolidColorBrush(core));
+        var halo = Freeze(new SolidColorBrush(Color.FromArgb(haloAlpha, core.R, core.G, core.B)));
+        var spot = Freeze(new SolidColorBrush(Color.FromArgb(spotAlpha, 0xF2, 0xFF, 0xFF)));
+        var arc = Freeze(new Pen(coreBrush, 5.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round });
+        var arcHalo = Freeze(new Pen(halo, 10.5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round });
+        return new Paint(coreBrush, halo, spot, arc, arcHalo);
     }
 
     private static T Freeze<T>(T f) where T : Freezable
