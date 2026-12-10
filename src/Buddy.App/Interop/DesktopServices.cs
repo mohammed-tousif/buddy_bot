@@ -51,13 +51,15 @@ internal sealed class HotkeyService : IDisposable
             _held = false;
             Released?.Invoke();
         };
-        window.Hotkey += id =>
-        {
-            if (id != HotkeyId || _held) return;
-            _held = true;
-            Pressed?.Invoke();
-            _poll.Start();
-        };
+        window.Hotkey += OnHotkey;
+    }
+
+    private void OnHotkey(int id)
+    {
+        if (id != HotkeyId || !_registered || _held) return;
+        _held = true;
+        Pressed?.Invoke();
+        _poll.Start();
     }
 
     public event Action? Pressed;
@@ -67,8 +69,9 @@ internal sealed class HotkeyService : IDisposable
 
     public bool Register(string gesture)
     {
+        if (_registered && string.Equals(CurrentGesture, gesture, StringComparison.OrdinalIgnoreCase)) return true;
         Unregister();
-        if (!TryParse(gesture, out var mods, out var vk))
+        if (!TryParse(gesture, out var mods, out var vk) || HudHotkeys.IsReserved(mods, vk))
         {
             Log.Warn($"Unrecognized hotkey '{gesture}'");
             return false;
@@ -84,6 +87,7 @@ internal sealed class HotkeyService : IDisposable
     {
         if (_registered) Native.UnregisterHotKey(_window.Handle, HotkeyId);
         _registered = false;
+        CurrentGesture = null;
         if (_held) { _held = false; _poll.Stop(); Released?.Invoke(); }
     }
 
@@ -108,7 +112,11 @@ internal sealed class HotkeyService : IDisposable
         return vk != 0 && modifiers != 0;
     }
 
-    public void Dispose() => Unregister();
+    public void Dispose()
+    {
+        _window.Hotkey -= OnHotkey;
+        Unregister();
+    }
 }
 
 /// <summary>Single instance per user session; a second launch asks the first to show the pet.</summary>

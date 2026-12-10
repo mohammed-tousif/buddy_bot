@@ -21,7 +21,8 @@ public sealed class ControllerHarness : IAsyncDisposable
     public bool HasKey = true;
     public ConversationController Controller { get; }
 
-    public ControllerHarness(AppSettings? settings = null, MockInterview? interview = null)
+    public ControllerHarness(AppSettings? settings = null, MockInterview? interview = null,
+        Func<IAudioLoopback>? loopbackFactory = null)
     {
         Memory = new MemoryFixture(settings ?? new AppSettings { IdleDisconnectSeconds = 30 });
         Controller = new ConversationController(new ConversationDependencies
@@ -37,6 +38,7 @@ public sealed class ControllerHarness : IAsyncDisposable
             },
             HasCredentials = () => HasKey,
             MicrophoneFactory = () => Mic,
+            AudioLoopbackFactory = loopbackFactory,
             SpeakerFactory = () => Speaker,
             Playback = Playback,
             Time = Time,
@@ -88,6 +90,107 @@ public class ControllerTests
         await h.Flush();
         Assert.False(h.Mic.IsCapturing);
         Assert.Contains(h.Notices, n => n.Contains("muted"));
+    }
+
+    [Fact]
+    public async Task Loopback_keeps_system_audio_local_and_releases_it_on_session_lock()
+    {
+        var settings = new AppSettings { OutputDeviceId = "test-speaker" };
+        var loopback = new FakeLoopback();
+        await using var h = new ControllerHarness(settings, loopbackFactory: () => loopback);
+        var chunks = new List<(AudioCaptureSource Source, ReadOnlyMemory<byte> Data)>();
+        h.Controller.AudioChunkAvailable += (source, data) => chunks.Add((source, data));
+        await h.ConnectViaPushToTalk();
+        Assert.False(loopback.IsCapturing);
+        settings.CaptureSystemAudio = true;
+        h.Controller.ApplySettings();
+        await h.Flush();
+        Assert.True(loopback.IsCapturing);
+        Assert.Equal("test-speaker", loopback.RenderDeviceId);
+
+        loopback.Feed();
+        Assert.Equal(0, h.Current.AudioChunks);
+        h.Mic.Feed();
+        await Wait.Until(() => h.Current.AudioChunks == 1, h.Flush);
+        Assert.Collection(chunks,
+            chunk => Assert.Equal((AudioCaptureSource.SystemOutput, 1280), (chunk.Source, chunk.Data.Length)),
+            chunk => Assert.Equal((AudioCaptureSource.Microphone, 1280), (chunk.Source, chunk.Data.Length)));
+
+        loopback.Fail();
+        await h.Flush();
+        Assert.False(loopback.IsCapturing);
+        Assert.True(h.Mic.IsCapturing);
+        loopback.Recover();
+        Assert.True(loopback.IsCapturing);
+
+        h.Controller.SetSessionLocked(true);
+        await h.Flush();
+        Assert.False(loopback.IsCapturing);
+        Assert.False(h.Mic.IsCapturing);
+    }
+
+    [Fact]
+    public async Task Applying_a_new_input_setting_restarts_active_hands_free_capture()
+    {
+        var settings = new AppSettings { Mode = ConversationMode.HandsFree, InputDeviceId = "old" };
+        await using var h = new ControllerHarness(settings);
+        await h.Flush();
+        Assert.Equal("old", h.Mic.DeviceId);
+
+        settings.InputDeviceId = "new";
+        h.Controller.ApplySettings();
+        await h.Flush();
+
+        Assert.True(h.Mic.IsCapturing);
+        Assert.Equal("new", h.Mic.DeviceId);
+        Assert.Equal(2, h.Mic.StartCount);
+    }
+
+    [Fact]
+    public async Task Repeated_shutdown_calls_share_one_cleanup_and_close_both_audio_sources()
+    {
+        var settings = new AppSettings { Mode = ConversationMode.HandsFree, CaptureSystemAudio = true };
+        var loopback = new FakeLoopback();
+        await using var h = new ControllerHarness(settings, loopbackFactory: () => loopback);
+        await h.Flush();
+        Assert.True(h.Mic.IsCapturing);
+        Assert.True(loopback.IsCapturing);
+
+        var shutdown = h.Controller.DisposeAsync().AsTask();
+        Assert.Same(shutdown, h.Controller.DisposeAsync().AsTask());
+        await shutdown;
+        Assert.False(h.Mic.IsCapturing);
+        Assert.False(loopback.IsCapturing);
+    }
+
+    private sealed class FakeLoopback : IAudioLoopback
+    {
+        public bool IsCapturing { get; private set; }
+        public string? RenderDeviceId { get; private set; }
+        public event RawAudioHandler? DataAvailable;
+        public event Action<Exception?>? Faulted;
+        public event Action? StreamChanged;
+        public void Start(string? renderDeviceId)
+        {
+            RenderDeviceId = renderDeviceId;
+            IsCapturing = true;
+        }
+        public void Stop() => IsCapturing = false;
+        public void Dispose() => Stop();
+        public void Feed()
+        {
+            if (IsCapturing) DataAvailable?.Invoke(new byte[1282], new AudioFormatInfo(16000, 1, 16, false));
+        }
+        public void Fail()
+        {
+            IsCapturing = false;
+            Faulted?.Invoke(new IOException("render endpoint disconnected"));
+        }
+        public void Recover()
+        {
+            StreamChanged?.Invoke();
+            IsCapturing = true;
+        }
     }
 
     [Fact]

@@ -87,9 +87,7 @@ public partial class InterviewWindow : Window
         if (handle == IntPtr.Zero) return;
 
         // Composite the visible window and keep its standard Windows title bar and resize controls.
-        var style = Native.GetWindowLongPtr(handle, Native.GWL_EXSTYLE).ToInt64();
-        if ((style & Native.WS_EX_LAYERED) == 0)
-            Native.SetWindowLongPtr(handle, Native.GWL_EXSTYLE, new IntPtr(style | Native.WS_EX_LAYERED));
+        if (!Native.TryUpdateExtendedStyle(handle, add: Native.WS_EX_LAYERED)) return;
 
         var alpha = (byte)Math.Round(OpacitySlider.Value * byte.MaxValue / 100);
         if (Native.SetLayeredWindowAttributes(handle, 0, alpha, Native.LWA_ALPHA)) return;

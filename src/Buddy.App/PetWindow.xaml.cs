@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -31,9 +30,13 @@ public partial class PetWindow : Window
     private readonly EyeTracker _eyeTracker;
     private readonly DispatcherTimer _bubbleHide;
     private readonly DispatcherTimer _animationRefresh;
+    private readonly DispatcherTimer _dragTimer;
     private PetStatus? _status;
     private IntPtr _hwnd;
     private RingMenu? _ring;
+    private HudMenu? _menu;
+    private bool _contentProtectionApplied;
+    private EventHandler? _dragHandler;
     private bool _eyesLive;
     private bool _closingForReal;
     private bool _collapsed;
@@ -43,6 +46,11 @@ public partial class PetWindow : Window
     {
         _host = host;
         InitializeComponent();
+        HudWindowBehavior.ConfigureTransparency(this);
+        if (!HudWindowBehavior.UsesColorKey) Root.Opacity = 0.94;
+        ToolTipOpening += (_, e) => e.Handled = _host.Settings.ContentProtection;
+
+        _dragTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
         _animator = new SpriteAnimator(Sprite, () => _host.Playback.Level);
         _eyeTracker = new EyeTracker(Eyes);
         _animator.PoseChanged += pose =>
@@ -66,8 +74,13 @@ public partial class PetWindow : Window
         _animationRefresh.Start();
 
         SourceInitialized += OnSourceInitialized;
+        ContentRendered += (_, _) =>
+        {
+            if (_host.Settings.ContentProtection && !_contentProtectionApplied)
+                SetContentProtection(true, showFailure: true);
+        };
         Sprite.MouseLeftButtonDown += OnSpriteMouseDown;
-        Sprite.MouseRightButtonUp += (_, e) => { e.Handled = true; _host.ShowMenu(_hwnd); };
+        Sprite.MouseRightButtonUp += (_, e) => { e.Handled = true; _host.ShowMenu(_hwnd, fromHud: true); };
         Bubble.MouseLeftButtonUp += (_, _) => Bubble.Visibility = Visibility.Collapsed;
         Bubble.MouseRightButtonUp += (_, e) =>
         {
@@ -80,11 +93,15 @@ public partial class PetWindow : Window
             catch (COMException) { }
         };
         DotView.MouseLeftButtonDown += OnDotMouseDown;
-        DotView.MouseRightButtonUp += (_, e) => { e.Handled = true; _host.ShowMenu(_hwnd); };
+        DotView.MouseRightButtonUp += (_, e) => { e.Handled = true; _host.ShowMenu(_hwnd, fromHud: true); };
 
         LiveBadge.MouseLeftButtonUp += (_, e) => { e.Handled = true; _host.ToggleLiveShare(); };
         AttachedBadge.MouseLeftButtonUp += (_, e) => { e.Handled = true; _host.Controller?.ClearScreenFrame(); };
-        IsVisibleChanged += (_, _) => { UpdateAnimatorPause(); if (!IsVisible) CloseRing(); };
+        IsVisibleChanged += (_, _) =>
+        {
+            UpdateAnimatorPause();
+            if (!IsVisible) CloseHudInteractions();
+        };
         ThemeManager.Changed += RefreshBubbleTheme;
     }
 
@@ -94,7 +111,8 @@ public partial class PetWindow : Window
     public void ToggleRing()
     {
         if (_ring is not null) { CloseRing(); return; }
-        if (_collapsed || _hwnd == IntPtr.Zero) return;
+        if (_collapsed || _hwnd == IntPtr.Zero || IsClickThrough) return;
+        _menu?.Close();
         var anchor = Anchor();
         var s = _status;
         var controller = _host.Controller;
@@ -116,7 +134,7 @@ public partial class PetWindow : Window
             new("", "What I remember", _host.OpenMemory),
             new("", "Settings", _host.OpenSettings),
         ]);
-        _ring = new RingMenu(items, new Point(anchor.X, anchor.Y), _scale, _host.Settings.ExcludeFromCapture);
+        _ring = new RingMenu(items, new Point(anchor.X, anchor.Y), _scale, _host.Settings.ContentProtection);
         _ring.Closed += (_, _) => _ring = null;
         _ring.Show();
     }
@@ -225,11 +243,8 @@ public partial class PetWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
-        _hwnd = new WindowInteropHelper(this).Handle;
-        var ex = (long)Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE);
-        Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW));
-        HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
-        ApplyCaptureExclusion(_host.Settings.ExcludeFromCapture);
+        _hwnd = HudWindowBehavior.Initialize(this, windowHook: WndProc);
+        SetContentProtection(_host.Settings.ContentProtection);
         PlaceFromSettings();
         _animator.SetAnimation(PetAnimation.Idle);
         UpdateAnimatorPause();
@@ -237,28 +252,43 @@ public partial class PetWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == Native.WM_MOUSEACTIVATE)
-        {
-            handled = true;
-            return (IntPtr)Native.MA_NOACTIVATE;
-        }
         if (msg == Native.WM_DPICHANGED) Dispatcher.BeginInvoke(EnsureVisiblePlacement, DispatcherPriority.Background);
         return IntPtr.Zero;
     }
 
-    // ---------------- capture exclusion ----------------
+    public bool IsClickThrough { get; private set; }
 
-    /// <summary>
-    /// WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+): the pet stays visible on the physical screen but is left out of
-    /// screenshots, screen recordings and screen sharing that use the standard Windows capture APIs.
-    /// </summary>
-    public void ApplyCaptureExclusion(bool exclude)
+    public void ToggleClickThrough()
+    {
+        bool enabled = !IsClickThrough;
+        if (_hwnd == IntPtr.Zero || !HudWindowBehavior.SetClickThrough(_hwnd, enabled)) return;
+        IsClickThrough = enabled;
+        if (enabled) CloseHudInteractions();
+    }
+
+    internal void ShowHudMenu(IEnumerable<PopupMenu.Item> items, Action<int> select)
+    {
+        CloseHudInteractions();
+        var menu = _menu = new HudMenu(items, _host.Settings.ContentProtection, select);
+        menu.Closed += (_, _) => _menu = null;
+        menu.Show();
+    }
+
+    private void CloseHudInteractions()
+    {
+        StopDrag();
+        _menu?.Close();
+        CloseRing();
+    }
+
+    public void SetContentProtection(bool enabled, bool showFailure = false)
     {
         if (_hwnd == IntPtr.Zero) return;
-        bool ok = Native.SetWindowDisplayAffinity(_hwnd, exclude ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
-        Native.GetWindowDisplayAffinity(_hwnd, out var actual);
-        if (!ok) Log.Warn($"SetWindowDisplayAffinity failed (error {Marshal.GetLastWin32Error()})");
-        Log.Info($"Capture exclusion requested={exclude}, affinity now 0x{actual:X}");
+        _menu?.Close();
+        CloseRing();
+        _contentProtectionApplied = HudWindowBehavior.ApplyContentProtection(_hwnd, enabled);
+        if (enabled && !_contentProtectionApplied && showFailure)
+            ShowNotice("Windows could not enable Presenter Privacy Mode.", TimeSpan.FromSeconds(10));
     }
 
     // ---------------- size, dot mode and placement ----------------
@@ -381,6 +411,7 @@ public partial class PetWindow : Window
 
     private void ClampIntoWorkArea()
     {
+        if (_hwnd == IntPtr.Zero) return;
         var monitors = MonitorService.GetMonitors();
         var rect = CurrentRect();
         var monitor = Placement.MonitorFor(monitors, rect) ?? monitors.FirstOrDefault(m => m.IsPrimary);
@@ -408,30 +439,60 @@ public partial class PetWindow : Window
     {
         if (e.ClickCount == 2)
         {
+            CloseHudInteractions();
             _host.OpenChat();
             return;
         }
-        // Click (no movement) = ring of options; drag = move Buddy.
         bool ringWasOpen = _ring is not null;
-        CloseRing();
-        if (!DragAndSave() && !ringWasOpen) ToggleRing();
+        CloseHudInteractions();
+        BeginDrag(() => { if (!ringWasOpen) ToggleRing(); });
     }
 
     private void OnDotMouseDown(object sender, MouseButtonEventArgs e)
     {
-        // A click (no movement) expands; a drag moves the dot.
-        if (!DragAndSave()) SetCollapsed(false);
+        CloseHudInteractions();
+        BeginDrag(() => SetCollapsed(false));
     }
 
-    /// <summary>Runs the system move loop; returns true if the window actually moved.</summary>
-    private bool DragAndSave()
+    // Poll only while the button is down so dragging works across windows without activating the HUD or
+    // relying on mouse capture, which is limited for background windows.
+    private void BeginDrag(Action onClick)
     {
-        var before = CurrentRect();
-        try { DragMove(); } catch (InvalidOperationException) { return false; }
-        if (CurrentRect() == before) return false;
-        ClampIntoWorkArea();
-        SavePlacement();
-        return true;
+        if (!Native.GetCursorPos(out var start)) return;
+        var original = CurrentRect();
+        bool moved = false;
+        _dragTimer.Tick += TrackPointer;
+        _dragTimer.Start();
+
+        void TrackPointer(object? sender, EventArgs e)
+        {
+            if ((Native.GetAsyncKeyState(Native.VK_LBUTTON) & 0x8000) == 0)
+            {
+                StopDrag();
+                if (moved)
+                {
+                    ClampIntoWorkArea();
+                    SavePlacement();
+                }
+                else onClick();
+                return;
+            }
+            if (!Native.GetCursorPos(out var current)) return;
+            int dx = current.X - start.X, dy = current.Y - start.Y;
+            if (!moved && Math.Abs(dx) < SystemParameters.MinimumHorizontalDragDistance * Dpi &&
+                          Math.Abs(dy) < SystemParameters.MinimumVerticalDragDistance * Dpi) return;
+            moved = true;
+            Native.SetWindowPos(_hwnd, IntPtr.Zero, original.Left + dx, original.Top + dy, 0, 0,
+                Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        }
+        _dragHandler = TrackPointer;
+    }
+
+    private void StopDrag()
+    {
+        _dragTimer.Stop();
+        _dragTimer.Tick -= _dragHandler;
+        _dragHandler = null;
     }
 
     // ---------------- status, captions, notices ----------------
@@ -547,6 +608,17 @@ public partial class PetWindow : Window
             _host.HidePet();
         }
         base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _hwnd = IntPtr.Zero;
+        _bubbleHide.Stop();
+        _animationRefresh.Stop();
+        CloseHudInteractions();
+        SetRenderingPaused(true);
+        ThemeManager.Changed -= RefreshBubbleTheme;
+        base.OnClosed(e);
     }
 
     public void CloseForReal()

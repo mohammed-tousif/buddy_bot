@@ -1,0 +1,33 @@
+name: Windows CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out BuddyBot
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore solution dependencies
+        run: dotnet restore BuddyBot.slnx
+
+      - name: Build Release for Windows x64
+        run: dotnet build src/Buddy.App/Buddy.App.csproj -c Release -r win-x64 -warnaserror
+
+      - name: Build the full solution
+        run: dotnet build BuddyBot.slnx -c Release --no-restore -warnaserror
+
+      - name: Run the full test suite on Windows
+        run: dotnet test --solution BuddyBot.slnx -c Release --no-build

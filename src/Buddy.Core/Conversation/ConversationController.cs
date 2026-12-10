@@ -18,6 +18,7 @@ public sealed class ConversationDependencies
     public required Func<AppSettings, ILiveTransport> TransportFactory { get; init; }
     public required Func<bool> HasCredentials { get; init; }
     public required Func<IMicrophone> MicrophoneFactory { get; init; }
+    public Func<IAudioLoopback>? AudioLoopbackFactory { get; init; }
     public required Func<ISpeaker> SpeakerFactory { get; init; }
     public required PlaybackBuffer Playback { get; init; }
     public TimeProvider Time { get; init; } = TimeProvider.System;
@@ -43,6 +44,8 @@ public sealed class ConversationController : IAsyncDisposable
     private readonly Channel<Func<Task>> _commands = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Task _loop;
+    private readonly object _disposeGate = new();
+    private Task? _disposal;
     private readonly InputQueue _input = new(maxAudioChunks: 150); // 6 s of audio at 40 ms per chunk
     private readonly CapturePipeline _capture;
     private readonly EnergyVad _vad;
@@ -63,7 +66,10 @@ public sealed class ConversationController : IAsyncDisposable
     private CancellationTokenSource? _connectionCts;
     private int _connectionId;
     private IMicrophone? _mic;
+    private IAudioLoopback? _audioLoopback;
+    private string? _loopbackDeviceId;
     private ISpeaker? _speaker;
+    private DateTimeOffset _speakerRetryAfter;
     private bool _micMuted, _speakerMuted, _handsFree, _hidden, _locked;
     private bool _pttActive;
     private bool _suppressResponse;      // drop the rest of the current model turn (stop / mic mute / timeout)
@@ -98,7 +104,7 @@ public sealed class ConversationController : IAsyncDisposable
     public ConversationController(ConversationDependencies deps)
     {
         _deps = deps;
-        _settings = deps.Settings();
+        _settings = deps.Settings().Clone();
         _vad = IsPractice ? new EnergyVad(hangoverMs: MockInterview.SilenceMilliseconds, onsetChunks: 3) : new();
         _micMuted = _settings.MicMuted;
         _speakerMuted = _settings.SpeakerMuted;
@@ -124,6 +130,12 @@ public sealed class ConversationController : IAsyncDisposable
 
     public event Action<PetStatus>? StatusChanged;
     public event Action<Caption>? CaptionReceived;
+
+    /// <summary>
+    /// Separate mono PCM16LE streams at 16 kHz for transcription. Callbacks may run concurrently on audio
+    /// threads and should return promptly. The memory can be queued without copying.
+    /// </summary>
+    public event Action<AudioCaptureSource, ReadOnlyMemory<byte>>? AudioChunkAvailable;
     public event Action<string>? Notice;
 
     public PetStatus Status => Volatile.Read(ref _status);
@@ -573,7 +585,7 @@ public sealed class ConversationController : IAsyncDisposable
     private void OnApplySettings()
     {
         var old = _settings;
-        _settings = _deps.Settings();
+        _settings = _deps.Settings().Clone();
         _echoFactor = _settings.EchoGateFactor;
         bool sessionShapeChanged = old.Model != _settings.Model || old.Voice != _settings.Voice || old.SimulatedMode != _settings.SimulatedMode ||
                                    old.CompanionName != _settings.CompanionName || old.Personality != _settings.Personality ||
@@ -584,8 +596,28 @@ public sealed class ConversationController : IAsyncDisposable
             _contextStale = true;
             _resumptionHandle = null;
         }
-        if (old.InputDeviceId != _settings.InputDeviceId && _mic is not null) { StopCapture(false); _mic.Dispose(); _mic = null; }
-        if (old.OutputDeviceId != _settings.OutputDeviceId && _speaker is not null) { _speaker.Dispose(); _speaker = null; }
+        bool inputChanged = old.InputDeviceId != _settings.InputDeviceId;
+        if (inputChanged && _mic is not null)
+        {
+            if (_pttActive) OnPushToTalkUp();
+            else
+            {
+                bool wasSpeaking = _vad.InSpeech;
+                StopCapture(false);
+                if (wasSpeaking)
+                {
+                    _input.Enqueue(InputItem.StreamEnd);
+                    OnHandsFreeSpeechEnd();
+                }
+            }
+            DisposeMicrophone();
+        }
+        if (old.OutputDeviceId != _settings.OutputDeviceId)
+        {
+            DisposeSpeaker();
+            _speakerRetryAfter = default;
+            if (!_speakerMuted && !_deps.Playback.IsEmpty) EnsureSpeaker();
+        }
 
         if (!IsPractice && _handsFree != _settings.IsHandsFree)
         {
@@ -596,7 +628,12 @@ public sealed class ConversationController : IAsyncDisposable
             _ = CloseConnectionAsync("mode changed");
             if (_handsFree && !_micMuted && !_hidden && !_locked) StartHandsFreeCapture();
         }
-        else if (sessionShapeChanged && IsQuiet) _ = CloseConnectionAsync("settings changed");
+        else
+        {
+            if (sessionShapeChanged && IsQuiet) _ = CloseConnectionAsync("settings changed");
+            if (inputChanged && !_settings.MicMuted) StartHandsFreeCapture();
+        }
+        UpdateAudioLoopback();
     }
 
     private void OnMemoryChanged(MemoryChange change, bool viaTool)
@@ -658,23 +695,65 @@ public sealed class ConversationController : IAsyncDisposable
             _handsFreeCapture = communications;
             _captureOpen = true;
             _mic.Start(_settings.InputDeviceId, communications);
-            return true;
         }
         catch (Exception ex)
         {
             _captureOpen = false;
             Log.Error("Microphone start failed", ex);
             Say("I can't open the microphone. Check the input device in Settings or Windows privacy settings.");
-            _mic?.Dispose();
-            _mic = null;
+            DisposeMicrophone();
             return false;
         }
+        UpdateAudioLoopback();
+        return true;
+    }
+
+    private void UpdateAudioLoopback()
+    {
+        bool enabled = _captureOpen && !_micMuted && !_settings.MicMuted && _settings.CaptureSystemAudio;
+        if (_audioLoopback is not null && (!enabled || _loopbackDeviceId != _settings.OutputDeviceId))
+            StopAudioLoopback();
+        if (!enabled || _audioLoopback is not null || _deps.AudioLoopbackFactory is not { } factory) return;
+
+        try
+        {
+            var loopback = _audioLoopback = factory();
+            var pipeline = new CapturePipeline((pcm, _) =>
+            {
+                if (_captureOpen) PublishAudioChunk(AudioCaptureSource.SystemOutput, pcm);
+            });
+            loopback.DataAvailable += pipeline.Process;
+            loopback.StreamChanged += pipeline.Reset;
+            loopback.Faulted += ex => Post(() =>
+            {
+                if (_audioLoopback != loopback) return;
+                if (ex is not null) Log.Warn($"WASAPI loopback unavailable ({ex.GetType().Name}: {ex.Message}).");
+                Say("System audio is unavailable. Listening continues through the microphone.");
+            });
+            _loopbackDeviceId = _settings.OutputDeviceId;
+            loopback.Start(_loopbackDeviceId);
+        }
+        catch (Exception ex)
+        {
+            StopAudioLoopback();
+            Log.Error("WASAPI loopback start failed", ex);
+            Say("System audio capture could not start. Check your speaker device.");
+        }
+    }
+
+    private void StopAudioLoopback()
+    {
+        var loopback = _audioLoopback;
+        _audioLoopback = null;
+        try { loopback?.Dispose(); }
+        catch (Exception ex) { Log.Error("WASAPI loopback stop failed", ex); }
     }
 
     private void StopCapture(bool flush)
     {
-        if (_mic is null) { _captureOpen = false; return; }
         if (!flush) _captureOpen = false;
+        StopAudioLoopback();
+        if (_mic is null) { _captureOpen = false; return; }
         try { _mic.Stop(); } catch (Exception ex) { Log.Error("Microphone stop failed", ex); }
         if (flush && _captureOpen) _capture.Flush();
         _captureOpen = false;
@@ -689,7 +768,10 @@ public sealed class ConversationController : IAsyncDisposable
         {
             if (_captureOpen) _capture.Process(data, format);
         };
-        mic.Faulted += ex => Post(() => OnMicrophoneFaulted(ex));
+        mic.Faulted += ex => Post(() =>
+        {
+            if (_mic == mic) OnMicrophoneFaulted(ex);
+        });
         return mic;
     }
 
@@ -698,8 +780,8 @@ public sealed class ConversationController : IAsyncDisposable
         Log.Error("Microphone stopped unexpectedly", ex);
         bool wasCapturing = _captureOpen;
         _captureOpen = false;
-        _mic?.Dispose();
-        _mic = null;
+        StopAudioLoopback();
+        DisposeMicrophone();
         if (!wasCapturing) return;
         if (IsPractice)
         {
@@ -720,10 +802,25 @@ public sealed class ConversationController : IAsyncDisposable
         if (_handsFree) StartHandsFreeCapture();
     }
 
+    private void DisposeMicrophone()
+    {
+        var microphone = _mic;
+        _mic = null;
+        try { microphone?.Dispose(); }
+        catch (Exception ex) { Log.Error("Microphone shutdown failed", ex); }
+    }
+
+    private void PublishAudioChunk(AudioCaptureSource source, byte[] chunk)
+    {
+        try { AudioChunkAvailable?.Invoke(source, chunk); }
+        catch (Exception ex) { Log.Error("Audio chunk subscriber failed", ex); }
+    }
+
     /// <summary>Capture thread: one 40 ms, 16 kHz PCM16 chunk.</summary>
     private void OnCaptureChunk(byte[] chunk, float rms)
     {
         if (!_captureOpen) return;
+        PublishAudioChunk(AudioCaptureSource.Microphone, chunk);
         long generation = Interlocked.Read(ref _captureGeneration);
         if (IsPractice)
         {
@@ -1210,7 +1307,7 @@ public sealed class ConversationController : IAsyncDisposable
     private void EnsureSpeaker()
     {
         _speakerIdleSinceTicks = 0;
-        if (_speaker is { IsRunning: true }) return;
+        if (_speaker is { IsRunning: true } || _deps.Time.GetUtcNow() < _speakerRetryAfter) return;
         try
         {
             _speaker ??= CreateSpeaker();
@@ -1218,15 +1315,10 @@ public sealed class ConversationController : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            Log.Error("Speaker start failed", ex);
-            _speaker?.Dispose();
-            _speaker = null;
-            if (_settings.OutputDeviceId is not null)
-            {
-                _settings.OutputDeviceId = null;
-                Say("The selected speaker is unavailable; using the default device.");
-            }
-            else Say("I can't open the speaker.");
+            DisposeSpeaker();
+            _speakerRetryAfter = _deps.Time.GetUtcNow().AddSeconds(2);
+            Log.Warn($"WASAPI playback unavailable ({ex.GetType().Name}: {ex.Message}).");
+            Say("Speaker audio is unavailable. Captions are still available.");
         }
     }
 
@@ -1235,13 +1327,20 @@ public sealed class ConversationController : IAsyncDisposable
         var speaker = _deps.SpeakerFactory();
         speaker.Faulted += ex => Post(() =>
         {
+            if (_speaker != speaker) return;
             Log.Error("Speaker stopped unexpectedly", ex);
-            _speaker?.Dispose();
-            _speaker = null;
-            _settings.OutputDeviceId = null;
-            if (!_deps.Playback.IsEmpty) EnsureSpeaker();
+            DisposeSpeaker();
+            _speakerRetryAfter = _deps.Time.GetUtcNow().AddSeconds(2);
         });
         return speaker;
+    }
+
+    private void DisposeSpeaker()
+    {
+        var speaker = _speaker;
+        _speaker = null;
+        try { speaker?.Dispose(); }
+        catch (Exception ex) { Log.Error("Speaker shutdown failed", ex); }
     }
 
     // ======================= ticker: timeouts, idle disconnect, playback drain =======================
@@ -1375,27 +1474,40 @@ public sealed class ConversationController : IAsyncDisposable
         StatusChanged?.Invoke(next);
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
+    {
+        lock (_disposeGate) return new ValueTask(_disposal ??= ShutdownAsync());
+    }
+
+    private async Task ShutdownAsync()
     {
         if (_memoryChanged is not null) _deps.Memory.Changed -= _memoryChanged;
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Post(async () =>
         {
-            StopLiveFrames();
-            _pttActive = false;
-            StopCapture(false);
-            ClearInput();
-            await CloseConnectionAsync("shutdown").ConfigureAwait(false);
-            _mic?.Dispose();
-            _mic = null;
-            _speaker?.Dispose();
-            _speaker = null;
-            done.TrySetResult();
+            try
+            {
+                StopLiveFrames();
+                _pttActive = false;
+                StopCapture(false);
+                ClearInput();
+                await CloseConnectionAsync("shutdown").ConfigureAwait(false);
+            }
+            finally
+            {
+                DisposeMicrophone();
+                DisposeSpeaker();
+                done.TrySetResult();
+            }
         });
-        await done.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-        _shutdown.Cancel();
-        _commands.Writer.TryComplete();
-        try { await _loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (TimeoutException) { }
-        _shutdown.Dispose();
+        try { await done.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        finally
+        {
+            _shutdown.Cancel();
+            _commands.Writer.TryComplete();
+            try { await _loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+            _shutdown.Dispose();
+        }
     }
 }

@@ -22,7 +22,7 @@ namespace Buddy.App;
 /// </summary>
 internal sealed class AppHost : IDisposable
 {
-    private enum Cmd { ToggleVisible = 1, MuteMic, MuteSpeaker, HandsFree, Chat, Memory, Settings, Stop, Quit, TalkHint, SizeSmall, SizeMedium, SizeLarge, CaptureExclusion, LookOnce, LiveShare, MockInterview }
+    private enum Cmd { ToggleVisible = 1, MuteMic, MuteSpeaker, HandsFree, Chat, Memory, Settings, Stop, Quit, TalkHint, SizeSmall, SizeMedium, SizeLarge, CaptureExclusion, LookOnce, LiveShare, MockInterview, ClickThrough }
 
     private readonly string[] _args;
     private readonly Stopwatch _startup = Stopwatch.StartNew();
@@ -33,6 +33,7 @@ internal sealed class AppHost : IDisposable
     private SystemMessageWindow? _messages;
     private TrayIcon? _tray;
     private HotkeyService? _hotkey;
+    private HudHotkeys? _hudHotkeys;
     private ChatWindow? _chat;
     private InterviewWindow? _interview;
     private ConversationController? _practice;
@@ -42,6 +43,8 @@ internal sealed class AppHost : IDisposable
     private MemoryWindow? _memoryWindow;
     private bool _hasKey;
     private bool _quitting;
+    private bool _disposed;
+    private readonly Dispatcher _dispatcher = Application.Current.Dispatcher;
 
     public AppHost(string[] args)
     {
@@ -84,17 +87,18 @@ internal sealed class AppHost : IDisposable
             Log.Info($"Startup: pet rendered {sinceProcessStart.TotalMilliseconds:0} ms after process start ({_startup.ElapsedMilliseconds} ms in app code)");
         };
         _pet.Show();
-        Application.Current.Dispatcher.BeginInvoke(InitializeServices, DispatcherPriority.Background);
+        _dispatcher.BeginInvoke(InitializeServices, DispatcherPriority.Background);
     }
 
     private void InitializeServices()
     {
+        if (_quitting) return;
         try
         {
             _hasKey = !string.IsNullOrEmpty(SafeReadKey());
             Store = new MemoryStore(Paths.DatabaseFile);
             Memory = new MemoryService(Store, () => Settings);
-            Screen = new ScreenService(() => Settings, Application.Current.Dispatcher);
+            Screen = new ScreenService(() => Settings, _dispatcher);
             Knowledge = new KnowledgeIndex(Path.Combine(Paths.Root, "knowledge.db"));
             Controller = new ConversationController(new ConversationDependencies
             {
@@ -105,20 +109,23 @@ internal sealed class AppHost : IDisposable
                 TransportFactory = s => s.SimulatedMode ? new SimulatedLiveTransport() : new GeminiLiveTransport(SafeReadKey),
                 HasCredentials = () => _hasKey,
                 MicrophoneFactory = () => new WasapiMicrophone(),
+                AudioLoopbackFactory = () => new AudioLoopback(),
                 SpeakerFactory = () => new WasapiSpeaker(Playback),
                 Playback = Playback,
             });
-            var dispatcher = Application.Current.Dispatcher;
-            Controller.StatusChanged += s => dispatcher.BeginInvoke(() => OnStatus(s));
-            Controller.CaptionReceived += c => dispatcher.BeginInvoke(() => OnCaption(c));
-            Controller.Notice += n => dispatcher.BeginInvoke(() => _pet.ShowNotice(n));
+            Controller.StatusChanged += s => PostToUi(() => OnStatus(s));
+            Controller.CaptionReceived += c => PostToUi(() => OnCaption(c));
+            Controller.Notice += n => PostToUi(() => _pet.ShowNotice(n));
             Screen.Changed += () => Controller?.RefreshScreenState();
-            Screen.AutoStopped += () => _pet.ShowNotice("I stopped watching your screen (time limit reached).");
+            Screen.AutoStopped += () =>
+            {
+                if (!_quitting) _pet.ShowNotice("I stopped watching your screen (time limit reached).");
+            };
             if (!string.IsNullOrEmpty(Settings.KnowledgeFolder)) _ = ReindexKnowledgeAsync(null);
             _pet.UpdateStatus(Controller.Status);
 
             _messages = new SystemMessageWindow();
-            _tray = new TrayIcon(_messages, Path.Combine(AppContext.BaseDirectory, "buddy.ico"));
+            _tray = new TrayIcon(_messages, Path.Combine(AppContext.BaseDirectory, "Assets", "buddy.ico"));
             _tray.LeftClick += ToggleVisible;
             _tray.MenuRequested += () => ShowMenu(_messages.Handle);
             _messages.DisplayChanged += () => { _displayDebounce.Stop(); _displayDebounce.Start(); };
@@ -126,11 +133,12 @@ internal sealed class AppHost : IDisposable
             _messages.SessionLockChanged += locked =>
             {
                 _windowsLocked = locked;
-                Controller.SetSessionLocked(locked || _practice is not null);
+                Controller?.SetSessionLocked(locked || _practice is not null);
                 _practice?.SetSessionLocked(locked);
                 _interview?.SetWindowsLocked(locked);
                 _pet.SetRenderingPaused(locked);
             };
+            _hudHotkeys = new HudHotkeys(_messages, ToggleVisible, _pet.ToggleClickThrough);
             _hotkey = new HotkeyService(_messages);
             _hotkey.Pressed += OnHotkeyPressed;
             _hotkey.Released += () => Controller?.PushToTalkUp();
@@ -161,6 +169,15 @@ internal sealed class AppHost : IDisposable
         }
     }
 
+    private void PostToUi(Action work)
+    {
+        if (_dispatcher.HasShutdownStarted) return;
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (!_quitting) work();
+        });
+    }
+
     private string? SafeReadKey()
     {
         try { return Credentials.Read(); }
@@ -171,14 +188,16 @@ internal sealed class AppHost : IDisposable
 
     public void ShowPet()
     {
+        if (_quitting) return;
         if (!_pet.IsVisible) _pet.Show();
         _pet.EnsureVisiblePlacement();
-        _pet.SetRenderingPaused(false);
+        _pet.SetRenderingPaused(_windowsLocked);
         Controller?.SetHidden(false);
     }
 
     public void HidePet()
     {
+        if (_quitting) return;
         _pet.Hide();
         _pet.SetRenderingPaused(true);
         Controller?.SetHidden(true);
@@ -192,20 +211,30 @@ internal sealed class AppHost : IDisposable
 
     private void OnHotkeyPressed()
     {
-        if (_practice is not null) return;
+        if (_quitting || _practice is not null) return;
         if (!_pet.IsVisible) ShowPet(); // an explicit key press is consent to show and listen
         Controller?.PushToTalkDown();
     }
 
     // ---------------- menu ----------------
 
-    public void ShowMenu(IntPtr owner)
+    public void ShowMenu(IntPtr owner, bool fromHud = false)
     {
+        if (_quitting) return;
         var s = Controller?.Status;
+        string visibility = _pet.IsVisible ? "Hide Buddy" : "Show Buddy";
+        visibility += _hudHotkeys?.VisibilityRegistered == true
+            ? $" ({HudHotkeys.VisibilityGesture})" : $" ({HudHotkeys.VisibilityGesture} unavailable)";
+        string clickThrough = "Click-through lock";
+        clickThrough += _hudHotkeys?.ClickThroughRegistered == true
+            ? $" ({HudHotkeys.ClickThroughGesture})" : $" ({HudHotkeys.ClickThroughGesture} unavailable)";
+        string talkHint = Settings.IsHandsFree ? "Hands-free: just talk"
+            : _hotkey?.CurrentGesture is { } gesture ? $"Hold {gesture} to talk" : "Use the talk button on Buddy";
         var items = new List<PopupMenu.Item>
         {
-            new((int)Cmd.ToggleVisible, _pet.IsVisible ? "Hide Buddy" : "Show Buddy"),
-            new((int)Cmd.TalkHint, Settings.IsHandsFree ? "Hands-free: just talk" : $"Hold {_hotkey?.CurrentGesture ?? Settings.PushToTalkHotkey} to talk", Enabled: false),
+            new((int)Cmd.ToggleVisible, visibility),
+            new((int)Cmd.ClickThrough, clickThrough, Checked: _pet.IsClickThrough),
+            new((int)Cmd.TalkHint, talkHint, Enabled: false),
             PopupMenu.Item.Separator,
             new((int)Cmd.MuteMic, "Mute microphone", Checked: s?.MicMuted ?? Settings.MicMuted),
             new((int)Cmd.MuteSpeaker, "Mute speaker", Checked: s?.SpeakerMuted ?? Settings.SpeakerMuted),
@@ -218,7 +247,7 @@ internal sealed class AppHost : IDisposable
             new((int)Cmd.SizeSmall, "Size: small (75%)", Checked: Math.Abs(Settings.PetScale - 0.75) < 0.01),
             new((int)Cmd.SizeMedium, "Size: medium (100%)", Checked: Math.Abs(Settings.PetScale - 1.0) < 0.01),
             new((int)Cmd.SizeLarge, "Size: large (140%)", Checked: Math.Abs(Settings.PetScale - 1.4) < 0.01),
-            new((int)Cmd.CaptureExclusion, "Hide from screenshots && screen sharing", Checked: Settings.ExcludeFromCapture),
+            new((int)Cmd.CaptureExclusion, "Presenter Privacy Mode", Checked: Settings.ContentProtection),
             PopupMenu.Item.Separator,
             new((int)Cmd.Chat, "Type / captions…", Enabled: _practice is null),
             new((int)Cmd.MockInterview, "Mock interview…"),
@@ -227,9 +256,17 @@ internal sealed class AppHost : IDisposable
             PopupMenu.Item.Separator,
             new((int)Cmd.Quit, "Quit Buddy"),
         };
-        switch ((Cmd)PopupMenu.Show(owner, items))
+        if (fromHud) _pet.ShowHudMenu(items, ExecuteMenuCommand);
+        else ExecuteMenuCommand(PopupMenu.Show(owner, items));
+    }
+
+    private void ExecuteMenuCommand(int command)
+    {
+        if (_quitting) return;
+        switch ((Cmd)command)
         {
             case Cmd.ToggleVisible: ToggleVisible(); break;
+            case Cmd.ClickThrough: _pet.ToggleClickThrough(); break;
             case Cmd.MuteMic: ToggleMic(); break;
             case Cmd.MuteSpeaker: ToggleSpeaker(); break;
             case Cmd.HandsFree: SetHandsFree(!Settings.IsHandsFree); break;
@@ -237,7 +274,7 @@ internal sealed class AppHost : IDisposable
             case Cmd.SizeSmall: SetPetScale(0.75); break;
             case Cmd.SizeMedium: SetPetScale(1.0); break;
             case Cmd.SizeLarge: SetPetScale(1.4); break;
-            case Cmd.CaptureExclusion: SetCaptureExclusion(!Settings.ExcludeFromCapture); break;
+            case Cmd.CaptureExclusion: SetContentProtection(!Settings.ContentProtection); break;
             case Cmd.LookOnce: _ = LookAtScreenOnceAsync(); break;
             case Cmd.LiveShare: ToggleLiveShare(); break;
             case Cmd.Chat: OpenChat(); break;
@@ -299,20 +336,27 @@ internal sealed class AppHost : IDisposable
         _indexing?.Cancel();
         var cts = _indexing = new CancellationTokenSource();
         var cap = Math.Clamp(Settings.KnowledgeCapMB, 1, 2048) * 1024L * 1024L;
-        var dispatcher = Application.Current.Dispatcher;
         try
         {
-            var reporter = progress is null ? null : new Progress<string>(m => dispatcher.BeginInvoke(() => progress(m)));
+            var reporter = progress is null ? null : new Progress<string>(m =>
+            {
+                if (!_quitting && !cts.IsCancellationRequested) progress(m);
+            });
             var result = await Task.Run(() => Knowledge.Index(folder, cap, cts.Token, reporter), cts.Token);
-            Controller?.ApplySettings(); // new tool availability applies from the next session
+            if (!_quitting) Controller?.ApplySettings(); // new tool availability applies from the next session
             return result;
         }
         catch (OperationCanceledException) { return null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
             Log.Error("Knowledge indexing failed", ex);
-            progress?.Invoke($"Indexing failed: {ex.Message}");
+            if (!_quitting) progress?.Invoke($"Indexing failed: {ex.Message}");
             return null;
+        }
+        finally
+        {
+            if (ReferenceEquals(_indexing, cts)) _indexing = null;
+            cts.Dispose();
         }
     }
 
@@ -329,12 +373,15 @@ internal sealed class AppHost : IDisposable
     }
 
     /// <summary>Live preview from the Settings slider; not persisted until Save.</summary>
-    public void PreviewPetScale(double scale) => _pet.SetScale(scale, persist: false);
-
-    public void SetCaptureExclusion(bool exclude)
+    public void PreviewPetScale(double scale)
     {
-        Settings.ExcludeFromCapture = exclude;
-        _pet.ApplyCaptureExclusion(exclude);
+        if (!_quitting) _pet.SetScale(scale, persist: false);
+    }
+
+    public void SetContentProtection(bool enabled)
+    {
+        Settings.ContentProtection = enabled;
+        _pet.SetContentProtection(enabled, showFailure: true);
         ScheduleSave();
     }
 
@@ -465,7 +512,7 @@ internal sealed class AppHost : IDisposable
         Settings.Placement = placement;
         Settings.Collapsed = collapsed;
         _pet.SetScale(Settings.PetScale, persist: true);
-        _pet.ApplyCaptureExclusion(Settings.ExcludeFromCapture);
+        _pet.SetContentProtection(Settings.ContentProtection, showFailure: true);
         SaveSettingsNow();
         RegisterHotkey();
         AutoStart.Apply(Settings.LaunchAtSignIn);
@@ -567,12 +614,12 @@ internal sealed class AppHost : IDisposable
         if (_quitting) return;
         _quitting = true;
         Log.Info("Quitting");
-        _pet.SetRenderingPaused(true);
-        _pet.CloseForReal();
+        Screen?.StopLiveShare();
         _chat?.Close();
         _settingsWindow?.Close();
         _memoryWindow?.Close();
         _interview?.Close();
+        _pet.CloseForReal();
         await EndPracticeAsync();
         if (Controller is not null)
         {
@@ -584,15 +631,31 @@ internal sealed class AppHost : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        _quitting = true;
         _saveDebounce.Stop();
+        _displayDebounce.Stop();
         if (Settings is not null) SaveSettingsNow();
         _hotkey?.Dispose();
+        _hudHotkeys?.Dispose();
         _tray?.Dispose();
         _messages?.Dispose();
-        (Devices as IDisposable)?.Dispose();
         _indexing?.Cancel();
+        ShutdownController(_practice);
+        ShutdownController(Controller);
+        Screen?.StopLiveShare();
+        (Devices as IDisposable)?.Dispose();
         Knowledge?.Dispose();
         Store?.Dispose();
         Log.Info("Stopped");
+    }
+
+    // WPF can call OnExit during Windows session shutdown without passing through QuitAsync.
+    private static void ShutdownController(ConversationController? controller)
+    {
+        if (controller is null) return;
+        try { controller.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+        catch (Exception ex) { Log.Error("Controller shutdown", ex); }
     }
 }

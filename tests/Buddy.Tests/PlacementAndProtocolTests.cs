@@ -50,15 +50,33 @@ public class PlacementTests
         using var dir = new TempDir();
         var store = new Buddy.Core.Settings.SettingsStore(dir.File("settings.json"));
         var fresh = store.Load();
-        Assert.True(fresh.ExcludeFromCapture);
+        Assert.True(fresh.ContentProtection);
         Assert.False(fresh.Collapsed);
         Assert.Equal(1.0, fresh.PetScale);
-        store.Save(new Buddy.Core.Settings.AppSettings { PetScale = 1.5, Collapsed = true, ExcludeFromCapture = false });
+        store.Save(new Buddy.Core.Settings.AppSettings { PetScale = 1.5, Collapsed = true, ContentProtection = false });
         var loaded = store.Load();
-        Assert.Equal((1.5, true, false), (loaded.PetScale, loaded.Collapsed, loaded.ExcludeFromCapture));
+        Assert.Equal((1.5, true, false), (loaded.PetScale, loaded.Collapsed, loaded.ContentProtection));
         Assert.Equal(0.5, Buddy.Core.Settings.AppSettings.ClampScale(0.1));
         Assert.Equal(2.0, Buddy.Core.Settings.AppSettings.ClampScale(9));
         Assert.Equal(1.0, Buddy.Core.Settings.AppSettings.ClampScale(double.NaN));
+    }
+
+    [Theory]
+    [InlineData("""{"ExcludeFromCapture":false}""", false)]
+    [InlineData("""{"contentProtection":true,"ExcludeFromCapture":false}""", true)]
+    [InlineData("""{"ExcludeFromCapture":true,"contentProtection":false}""", false)]
+    public void Presenter_privacy_migrates_legacy_settings_and_prefers_the_current_key(string json, bool expected)
+    {
+        using var dir = new TempDir();
+        var path = dir.File("settings.json");
+        File.WriteAllText(path, json);
+        var store = new Buddy.Core.Settings.SettingsStore(path);
+        var settings = store.Load();
+        Assert.Equal(expected, settings.ContentProtection);
+        store.Save(settings);
+        var saved = File.ReadAllText(path);
+        Assert.Contains("\"contentProtection\"", saved);
+        Assert.DoesNotContain("ExcludeFromCapture", saved);
     }
 
     [Fact]

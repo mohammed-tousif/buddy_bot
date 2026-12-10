@@ -8,12 +8,11 @@ namespace Buddy.Audio;
 /// <summary>WASAPI microphone (shared mode). Communications mode requests the Windows voice-processing path.</summary>
 public sealed class WasapiMicrophone : IMicrophone
 {
-    private readonly object _gate = new();
-    private WasapiRecorder? _recorder;
-    private AudioFormatInfo? _format;
-    private bool _stopping;
+    private readonly object _lifecycle = new();
+    private WasapiCaptureStream? _capture;
+    private volatile bool _isCapturing;
 
-    public bool IsCapturing { get; private set; }
+    public bool IsCapturing => _isCapturing;
     public bool LastStartUsedCommunications { get; private set; }
     public bool EchoCancellationControlAvailable { get; private set; }
     public event RawAudioHandler? DataAvailable;
@@ -21,89 +20,89 @@ public sealed class WasapiMicrophone : IMicrophone
 
     public void Start(string? deviceId, bool communicationsMode)
     {
-        Stop();
-        using var enumerator = new MMDeviceEnumerator();
-        var builder = new WasapiRecorderBuilder().WithSharedMode().WithEventSync().WithBufferLength(60);
-        if (deviceId is not null)
+        lock (_lifecycle)
         {
-            try { builder = builder.WithDevice(enumerator.GetDevice(deviceId)); }
-            catch (Exception ex) { Log.Warn($"Capture device not found, using default ({ex.GetType().Name})"); }
-        }
-        if (communicationsMode) builder = builder.WithCommunicationsMode();
-
-        var recorder = builder.Build();
-        var wf = recorder.WaveFormat;
-        _format = new AudioFormatInfo(wf.SampleRate, wf.Channels, wf.BitsPerSample, IsFloat(wf));
-        EchoCancellationControlAvailable = recorder.AcousticEchoCancellationControl is not null;
-        LastStartUsedCommunications = communicationsMode;
-        recorder.DataAvailable += OnData;
-        recorder.RecordingStopped += OnStopped;
-        lock (_gate)
-        {
-            _stopping = false;
-            _recorder = recorder;
-        }
-        recorder.StartRecording();
-        IsCapturing = true;
-        Log.Info($"Mic started: {wf.SampleRate} Hz, {wf.Channels} ch, {wf.BitsPerSample}-bit, comms={communicationsMode}, aecControl={EchoCancellationControlAvailable}");
-    }
-
-    private void OnData(ReadOnlySpan<byte> buffer, AudioClientBufferFlags flags, long devicePosition, long qpcPosition)
-    {
-        lock (_gate)
-        {
-            if (_stopping || _format is null) return;
-            if ((flags & AudioClientBufferFlags.Silent) != 0)
+            Stop();
+            using var enumerator = new MMDeviceEnumerator();
+            var builder = new WasapiRecorderBuilder().WithSharedMode().WithEventSync().WithBufferLength(60);
+            if (communicationsMode) builder = builder.WithCommunicationsMode();
+            var capture = new WasapiCaptureStream(WasapiEndpoint.OpenPreferred(enumerator, deviceId, DataFlow.Capture), builder);
+            capture.DataAvailable += (data, format) =>
             {
-                Span<byte> silence = buffer.Length <= 16384 ? stackalloc byte[buffer.Length] : new byte[buffer.Length];
-                silence.Clear();
-                DataAvailable?.Invoke(silence, _format);
+                if (ReferenceEquals(Volatile.Read(ref _capture), capture)) DataAvailable?.Invoke(data, format);
+            };
+            capture.Faulted += ex =>
+            {
+                if (!ReferenceEquals(Volatile.Read(ref _capture), capture)) return;
+                _isCapturing = false;
+                Faulted?.Invoke(ex);
+            };
+            Volatile.Write(ref _capture, capture);
+            _isCapturing = true;
+            try
+            {
+                capture.Start();
+                EchoCancellationControlAvailable = capture.EchoCancellationControlAvailable;
+                LastStartUsedCommunications = communicationsMode;
+                var format = capture.Format;
+                Log.Info($"Mic started: {format.SampleRate} Hz, {format.Channels} ch, {format.BitsPerSample}-bit, comms={communicationsMode}, aecControl={EchoCancellationControlAvailable}");
             }
-            else DataAvailable?.Invoke(buffer, _format);
+            catch
+            {
+                Stop();
+                throw;
+            }
         }
     }
 
-    private void OnStopped(object? sender, StoppedEventArgs e)
-    {
-        bool expected;
-        lock (_gate) expected = _stopping;
-        IsCapturing = false;
-        if (!expected) Faulted?.Invoke(e.Exception);
-    }
-
-    /// <summary>Synchronous: once this returns no further audio is delivered.</summary>
     public void Stop()
     {
-        WasapiRecorder? recorder;
-        lock (_gate)
+        lock (_lifecycle)
         {
-            _stopping = true;
-            recorder = _recorder;
-            _recorder = null;
+            var capture = Interlocked.Exchange(ref _capture, null);
+            _isCapturing = false;
+            capture?.Dispose();
         }
-        if (recorder is null) return;
-        try { recorder.StopRecording(); } catch (Exception ex) { Log.Warn($"StopRecording: {ex.GetType().Name}"); }
-        recorder.DataAvailable -= OnData;
-        recorder.RecordingStopped -= OnStopped;
-        recorder.Dispose();
-        IsCapturing = false;
     }
 
     public void Dispose() => Stop();
+}
 
-    // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
-    private static readonly Guid IeeeFloatSubtype = new("00000003-0000-0010-8000-00aa00389b71");
+internal static class WasapiEndpoint
+{
+    internal static MMDevice OpenPreferred(MMDeviceEnumerator enumerator, string? id, DataFlow flow)
+    {
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            MMDevice? selected = null;
+            try
+            {
+                selected = enumerator.GetDevice(id);
+                if (selected.DataFlow == flow && selected.State == DeviceState.Active)
+                {
+                    var preferred = selected;
+                    selected = null;
+                    return preferred;
+                }
+            }
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ArgumentException or InvalidOperationException)
+            {
+                Log.Warn($"Couldn't open the selected {flow} endpoint ({ex.GetType().Name}).");
+            }
+            finally { selected?.Dispose(); }
+            Log.Warn($"Selected {flow} endpoint is unavailable. Trying the Windows default.");
+        }
 
-    internal static bool IsFloat(WaveFormat wf) =>
-        wf.Encoding == WaveFormatEncoding.IeeeFloat ||
-        (wf is WaveFormatExtensible ext && ext.SubFormat == IeeeFloatSubtype);
+        if (enumerator.TryGetDefaultAudioEndpoint(flow, Role.Console, out var device)) return device;
+        throw new InvalidOperationException($"No active WASAPI {flow} endpoint is available.");
+    }
 }
 
 /// <summary>WASAPI speaker pulling 24 kHz mono PCM16 from the shared playback buffer (Windows converts to the mix format).</summary>
 public sealed class WasapiSpeaker(PlaybackBuffer buffer) : ISpeaker
 {
     private WasapiPlayer? _player;
-    private bool _stopping;
+    private MMDevice? _device;
 
     public bool IsRunning => _player?.PlaybackState == PlaybackState.Playing;
     public event Action<Exception?>? Faulted;
@@ -111,31 +110,36 @@ public sealed class WasapiSpeaker(PlaybackBuffer buffer) : ISpeaker
     public void Start(string? deviceId)
     {
         if (_player is { PlaybackState: PlaybackState.Playing }) return;
-        if (_player is not null) { _player.Play(); return; }
+        Stop();
         using var enumerator = new MMDeviceEnumerator();
-        var builder = new WasapiPlayerBuilder().WithSharedMode().WithEventSync().WithLatency(80);
-        if (deviceId is not null)
+        _device = WasapiEndpoint.OpenPreferred(enumerator, deviceId, DataFlow.Render);
+        try
         {
-            try { builder = builder.WithDevice(enumerator.GetDevice(deviceId)); }
-            catch (Exception ex) { Log.Warn($"Render device not found, using default ({ex.GetType().Name})"); }
+            var player = new WasapiPlayerBuilder().WithSharedMode().WithEventSync().WithLatency(80)
+                .WithDevice(_device).Build();
+            Volatile.Write(ref _player, player);
+            player.Init(new BufferProvider(buffer));
+            player.PlaybackStopped += (_, e) =>
+            {
+                if (ReferenceEquals(Volatile.Read(ref _player), player)) Faulted?.Invoke(e.Exception);
+            };
+            player.Play();
+            Log.Info($"Speaker started on {player.DeviceFriendlyName}, latency {player.LatencyMilliseconds} ms");
         }
-        var player = builder.Build();
-        player.Init(new BufferProvider(buffer));
-        player.PlaybackStopped += (_, e) => { if (!_stopping) Faulted?.Invoke(e.Exception); };
-        _stopping = false;
-        _player = player;
-        player.Play();
-        Log.Info($"Speaker started on {player.DeviceFriendlyName}, latency {player.LatencyMilliseconds} ms");
+        catch
+        {
+            Stop();
+            throw;
+        }
     }
 
     public void Stop()
     {
-        var player = _player;
-        if (player is null) return;
-        _stopping = true;
-        _player = null;
-        try { player.Stop(); } catch (Exception ex) { Log.Warn($"Speaker stop: {ex.GetType().Name}"); }
-        player.Dispose();
+        var player = Interlocked.Exchange(ref _player, null);
+        var device = _device;
+        _device = null;
+        try { player?.Dispose(); }
+        finally { device?.Dispose(); }
     }
 
     public void Dispose() => Stop();
@@ -158,7 +162,12 @@ public sealed class WasapiDeviceCatalog : IAudioDeviceCatalog, IDisposable
 
     public WasapiDeviceCatalog()
     {
-        _notifications = _enumerator.CreateNotificationClient(useSynchronizationContext: false);
+        try { _notifications = _enumerator.CreateNotificationClient(useSynchronizationContext: false); }
+        catch
+        {
+            _enumerator.Dispose();
+            throw;
+        }
         _notifications.DeviceStateChanged += (_, _) => DevicesChanged?.Invoke();
         _notifications.DefaultDeviceChanged += (_, _) => DevicesChanged?.Invoke();
         _notifications.DeviceAdded += (_, _) => DevicesChanged?.Invoke();
@@ -172,21 +181,21 @@ public sealed class WasapiDeviceCatalog : IAudioDeviceCatalog, IDisposable
 
     private List<AudioDevice> List(DataFlow flow)
     {
-        string? defaultId = _enumerator.TryGetDefaultAudioEndpoint(flow, Role.Console, out var d) ? d.ID : null;
-        d?.Dispose();
+        _enumerator.TryGetDefaultAudioEndpoint(flow, Role.Console, out var d);
+        using var defaultDevice = d;
+        string? defaultId = defaultDevice?.ID;
         var result = new List<AudioDevice>();
         using var devices = _enumerator.EnumerateAudioEndPoints(flow, DeviceState.Active);
         foreach (var dev in devices)
         {
-            result.Add(new AudioDevice(dev.ID, dev.FriendlyName, dev.ID == defaultId));
-            dev.Dispose();
+            using (dev) result.Add(new AudioDevice(dev.ID, dev.FriendlyName, dev.ID == defaultId));
         }
         return result;
     }
 
     public void Dispose()
     {
-        _notifications.Dispose();
-        _enumerator.Dispose();
+        try { _notifications.Dispose(); }
+        finally { _enumerator.Dispose(); }
     }
 }

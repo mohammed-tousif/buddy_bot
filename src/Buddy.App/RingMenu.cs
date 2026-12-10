@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
@@ -27,25 +26,26 @@ internal sealed class RingMenu : Window
     private readonly IReadOnlyList<RingItem> _items;
     private readonly Point _centerPx;
     private readonly double _scale;
-    private readonly bool _excludeFromCapture;
+    private readonly bool _contentProtection;
     private readonly DispatcherTimer _awayCheck;
     private readonly TextBlock _caption;
     private readonly Canvas _canvas = new();
     private DateTime _lastNear = DateTime.UtcNow;
-    private bool _holding;
+    private readonly DispatcherTimer _talkReleasePoll = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(30) };
+    private Action? _releaseTalk;
 
     /// <summary>Preview tooling only: lay out normally, then park the window off-screen.</summary>
     internal bool Offscreen { get; init; }
 
-    public RingMenu(IReadOnlyList<RingItem> items, Point centerPx, double petScale, bool excludeFromCapture)
+    public RingMenu(IReadOnlyList<RingItem> items, Point centerPx, double petScale, bool contentProtection)
     {
         _items = items;
         _centerPx = centerPx;
         _scale = petScale;
-        _excludeFromCapture = excludeFromCapture;
+        _contentProtection = contentProtection;
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
+        HudWindowBehavior.ConfigureTransparency(this);
+        Focusable = false;
         Topmost = true;
         ShowInTaskbar = false;
         ShowActivated = false;
@@ -58,26 +58,27 @@ internal sealed class RingMenu : Window
         _awayCheck = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
         _awayCheck.Tick += (_, _) => CloseWhenMouseLeaves();
         SourceInitialized += OnSourceInitialized;
-        Closed += (_, _) => _awayCheck.Stop();
+        _talkReleasePoll.Tick += (_, _) =>
+        {
+            if ((Native.GetAsyncKeyState(Native.VK_LBUTTON) & 0x8000) == 0) Close();
+        };
+        Closed += (_, _) =>
+        {
+            _awayCheck.Stop();
+            _talkReleasePoll.Stop();
+            _releaseTalk?.Invoke();
+        };
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var ex = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
-        Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW));
-        HwndSource.FromHwnd(hwnd)?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
-        {
-            if (msg != Native.WM_MOUSEACTIVATE) return IntPtr.Zero;
-            handled = true;
-            return (IntPtr)Native.MA_NOACTIVATE;
-        });
-        if (_excludeFromCapture) Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
+        var hwnd = HudWindowBehavior.Initialize(this);
+        if (_contentProtection) HudWindowBehavior.ApplyContentProtection(hwnd, true);
         _awayCheck.Start();
-        Build(VisualTreeHelper.GetDpi(this).DpiScaleX);
+        Build(hwnd, VisualTreeHelper.GetDpi(this).DpiScaleX);
     }
 
-    private void Build(double dpi)
+    private void Build(IntPtr hwnd, double dpi)
     {
         int n = _items.Count;
         double radius = 62 * _scale + 34;          // just outside Buddy's body
@@ -117,7 +118,7 @@ internal sealed class RingMenu : Window
         _extent = extent;
 
         Content = _canvas;
-        Native.SetWindowPos(new WindowInteropHelper(this).Handle, IntPtr.Zero,
+        Native.SetWindowPos(hwnd, IntPtr.Zero,
             Offscreen ? -32000 : (int)Math.Round(_centerPx.X - extent * dpi), Offscreen ? -32000 : (int)Math.Round(_centerPx.Y - extent * dpi), 0, 0,
             Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
         if (Offscreen) _awayCheck.Stop();
@@ -130,7 +131,7 @@ internal sealed class RingMenu : Window
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, duration) { EasingFunction = ease });
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1, duration) { EasingFunction = ease });
-        _canvas.BeginAnimation(OpacityProperty, new DoubleAnimation(1, duration));
+        _canvas.BeginAnimation(OpacityProperty, new DoubleAnimation(HudWindowBehavior.UsesColorKey ? 1 : 0.94, duration));
     }
 
     private Border? _captionHost;
@@ -173,7 +174,6 @@ internal sealed class RingMenu : Window
             CornerRadius = new CornerRadius(ItemSize / 2),
             BorderThickness = new Thickness(1),
             Child = grid,
-            Cursor = Cursors.Hand,
         };
         button.SetResourceReference(Border.BackgroundProperty, item.Accent ? "Theme.Accent" : item.Active ? "Theme.ActiveFill" : "Theme.FlyoutBackground");
         button.SetResourceReference(Border.BorderBrushProperty, item.Active ? "Theme.Danger" : "Theme.Stroke");
@@ -195,21 +195,16 @@ internal sealed class RingMenu : Window
             button.MouseLeftButtonDown += (_, e) =>
             {
                 e.Handled = true;
-                _holding = true;
-                button.CaptureMouse();
+                _releaseTalk = item.OnRelease;
                 item.OnPress();
+                _talkReleasePoll.Start();
                 ShowCaption("Listening… release to send", center);
             };
-            void Release()
+            button.MouseLeftButtonUp += (_, e) =>
             {
-                if (!_holding) return;
-                _holding = false;
-                if (button.IsMouseCaptured) button.ReleaseMouseCapture();
-                item.OnRelease?.Invoke();
-                Close();
-            }
-            button.MouseLeftButtonUp += (_, e) => { e.Handled = true; Release(); };
-            button.LostMouseCapture += (_, _) => Release();
+                e.Handled = true;
+                if (_talkReleasePoll.IsEnabled) Close();
+            };
         }
         else
         {
@@ -241,7 +236,7 @@ internal sealed class RingMenu : Window
     /// <summary>Closes when the mouse has been away from the ring for 2.5 s (never while holding Talk).</summary>
     private void CloseWhenMouseLeaves()
     {
-        if (_holding) return;
+        if (_talkReleasePoll.IsEnabled) return;
         if (!Native.GetCursorPos(out var p)) return;
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         double dist = Math.Sqrt(Math.Pow(p.X - _centerPx.X, 2) + Math.Pow(p.Y - _centerPx.Y, 2)) / dpi;

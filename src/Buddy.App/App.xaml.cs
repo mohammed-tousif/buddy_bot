@@ -23,7 +23,10 @@ public partial class App : Application
         DispatcherUnhandledException += OnUnhandled;
         _host = new AppHost(e.Args);
         _host.Start();
-        _single.ListenForActivation(() => Dispatcher.BeginInvoke(() => _host.ShowPet()));
+        _single.ListenForActivation(() =>
+        {
+            if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(() => _host?.ShowPet());
+        });
     }
 
     private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)

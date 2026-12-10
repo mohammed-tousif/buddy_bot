@@ -142,6 +142,9 @@
                             <StackPanel>
                                 <CheckBox x:Name="CaptionsBox" Style="{StaticResource Toggle}"><TextBlock Text="Show captions in a speech bubble" Style="{StaticResource RowTitle}"/></CheckBox>
                                 <CheckBox x:Name="UserCaptionsBox" Style="{StaticResource Toggle}" Margin="0,12,0,0"><TextBlock Text="Also show what I said" Style="{StaticResource RowTitle}"/></CheckBox>
+                                <CheckBox x:Name="CaptureSystemAudioBox" Style="{StaticResource Toggle}" Margin="0,12,0,0">
+                                    <StackPanel><TextBlock Text="Capture system audio alongside the microphone" Style="{StaticResource RowTitle}"/><TextBlock Style="{StaticResource Hint}" Text="Provides a separate local audio stream while Buddy is listening."/></StackPanel>
+                                </CheckBox>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -170,7 +173,7 @@
                         </Border>
                         <Border Style="{StaticResource Card}">
                             <CheckBox x:Name="CaptureBox" Style="{StaticResource Toggle}">
-                                <StackPanel><TextBlock Text="Hide Buddy from screenshots and screen sharing" Style="{StaticResource RowTitle}"/><TextBlock Style="{StaticResource Hint}" Text="You still see Buddy; captures don't (Windows 10 2004+)."/></StackPanel>
+                                <StackPanel><TextBlock Text="Presenter Privacy Mode" Style="{StaticResource RowTitle}"/><TextBlock Style="{StaticResource Hint}" Text="Exclude the HUD from supported screenshots, recordings, and screen shares (Windows 10 version 2004+)."/></StackPanel>
                             </CheckBox>
                         </Border>
                     </StackPanel>

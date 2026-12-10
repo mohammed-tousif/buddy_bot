@@ -9,6 +9,7 @@
     <PackageReference Include="NAudio.Core" Version="3.3.0" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Buddy.Tests" />
     <ProjectReference Include="..\Buddy.Core\Buddy.Core.csproj" />
   </ItemGroup>
 </Project>

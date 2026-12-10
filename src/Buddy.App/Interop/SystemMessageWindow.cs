@@ -9,7 +9,7 @@ namespace Buddy.App.Interop;
 /// Hidden top-level window that receives tray callbacks, the global hotkey, display/work-area changes and session
 /// lock notifications. Top-level (not message-only) so it also gets the TaskbarCreated broadcast after Explorer restarts.
 /// </summary>
-internal sealed class SystemMessageWindow : IDisposable
+internal sealed class SystemMessageWindow : IDisposable, IHotkeyWindow
 {
     public const int TrayCallbackMessage = Native.WM_APP + 1;
     private readonly HwndSource _source;
@@ -21,7 +21,7 @@ internal sealed class SystemMessageWindow : IDisposable
         {
             Width = 0,
             Height = 0,
-            WindowStyle = unchecked((int)0x80000000), // WS_POPUP, never shown
+            WindowStyle = Native.WS_POPUP, // never shown
             ExtendedWindowStyle = Native.WS_EX_TOOLWINDOW,
         };
         _source = new HwndSource(p);
@@ -31,6 +31,11 @@ internal sealed class SystemMessageWindow : IDisposable
     }
 
     public IntPtr Handle => _source.Handle;
+
+    public bool RegisterHotkey(int id, uint modifiers, uint key) =>
+        Native.RegisterHotKey(Handle, id, modifiers, key);
+
+    public void UnregisterHotkey(int id) => Native.UnregisterHotKey(Handle, id);
 
     public event Action<int>? TrayEvent;
     public event Action? TaskbarCreated;
@@ -74,6 +79,7 @@ internal sealed class SystemMessageWindow : IDisposable
 
     public void Dispose()
     {
+        if (_source.IsDisposed) return;
         Native.WTSUnRegisterSessionNotification(Handle);
         _source.RemoveHook(WndProc);
         _source.Dispose();
@@ -91,6 +97,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly bool _ownsIcon;
     private string _tooltip = "Buddy";
     private bool _added;
+    private bool _disposed;
 
     public TrayIcon(SystemMessageWindow window, string iconPath)
     {
@@ -99,7 +106,7 @@ internal sealed class TrayIcon : IDisposable
         _icon = File.Exists(iconPath) ? Native.LoadImage(IntPtr.Zero, iconPath, Native.IMAGE_ICON, size, size, Native.LR_LOADFROMFILE) : IntPtr.Zero;
         _ownsIcon = _icon != IntPtr.Zero;
         if (_icon == IntPtr.Zero) _icon = Native.LoadIcon(IntPtr.Zero, (IntPtr)32512); // IDI_APPLICATION
-        window.TaskbarCreated += () => { _added = false; Show(); };
+        window.TaskbarCreated += OnTaskbarCreated;
         window.TrayEvent += OnTrayEvent;
         Show();
     }
@@ -112,6 +119,8 @@ internal sealed class TrayIcon : IDisposable
         _tooltip = text.Length > 120 ? text[..120] : text;
         if (_added) Notify(NIM_MODIFY);
     }
+
+    private void OnTaskbarCreated() { _added = false; Show(); }
 
     private void Show()
     {
@@ -145,6 +154,10 @@ internal sealed class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        _window.TaskbarCreated -= OnTaskbarCreated;
+        _window.TrayEvent -= OnTrayEvent;
         if (_added) Notify(NIM_DELETE);
         _added = false;
         if (_ownsIcon) Native.DestroyIcon(_icon);
@@ -170,7 +183,7 @@ internal sealed class TrayIcon : IDisposable
         public IntPtr hBalloonIcon;
     }
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "Shell_NotifyIconW")]
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "Shell_NotifyIconW", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Shell_NotifyIcon(uint message, ref NOTIFYICONDATAW data);
 }
@@ -186,6 +199,7 @@ internal static class PopupMenu
     public static int Show(IntPtr owner, IEnumerable<Item> items)
     {
         var menu = Native.CreatePopupMenu();
+        if (menu == IntPtr.Zero) return 0;
         try
         {
             foreach (var item in items)
@@ -194,7 +208,7 @@ internal static class PopupMenu
                 uint flags = Native.MF_STRING | (item.Checked ? Native.MF_CHECKED : 0) | (item.Enabled ? 0 : Native.MF_GRAYED);
                 Native.AppendMenu(menu, flags, (UIntPtr)item.Id, item.Text);
             }
-            Native.GetCursorPos(out var pt);
+            if (!Native.GetCursorPos(out var pt)) return 0;
             // Required so the menu closes when clicking elsewhere (documented TrackPopupMenu behavior).
             Native.SetForegroundWindow(owner);
             int cmd = Native.TrackPopupMenuEx(menu, Native.TPM_RETURNCMD | Native.TPM_RIGHTBUTTON | Native.TPM_NONOTIFY | Native.TPM_BOTTOMALIGN, pt.X, pt.Y, owner, IntPtr.Zero);

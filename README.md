@@ -17,8 +17,9 @@ live AI. SQLite keeps your profile, memories, and knowledge index on your PC.
 
 ## Install on Windows
 
-Use **Windows 11 x64** for the documented desktop workflow. The installer recommends Windows 10 version 2004 or
-later, and the recorded desktop verification used Windows 11. Voice use requires a microphone and speakers or
+Use **Windows 11 x64** for the documented desktop workflow. Presenter Privacy Mode requires
+**Windows 10 version 2004 (build 19041) or later** for full capture exclusion. For Windows 10 installations, also
+check [Microsoft's supported Windows versions for .NET 10](https://learn.microsoft.com/en-us/dotnet/core/install/windows#supported-versions). Voice use requires a microphone and speakers or
 headphones. Live AI requires an internet connection and a Gemini API key. **Simulated mode** works without a key.
 
 ### Build and install the version in the repository
@@ -102,9 +103,9 @@ The setup, controls, and session prompts are in
 
 | Project or layer | Technologies | Responsibility |
 | --- | --- | --- |
-| [Buddy.App](src/Buddy.App/Buddy.App.csproj) | C#, .NET 10, WPF, XAML, Windows APIs | The pet, options ring, tray, chat, settings, memory, screen picker, mock interview, and desktop events. [AppHost](src/Buddy.App/AppHost.cs) wires them together. |
+| [Buddy.App](src/Buddy.App/Buddy.App.csproj) | C#, .NET 10, WPF, XAML, Windows APIs | The pet HUD, controls, tray, and companion windows. [AppHost](src/Buddy.App/AppHost.cs) wires them together. [HudWindowBehavior](src/Buddy.App/Interop/HudWindowBehavior.cs) manages native window styles and affinity. [HudMenu](src/Buddy.App/HudMenu.cs) opens HUD commands without activating the window. |
 | [Buddy.Core](src/Buddy.Core/Buddy.Core.csproj) | C#, .NET, `System.Text.Json`, WebSockets, Microsoft.Data.Sqlite 10.0.13 | Conversation state, PCM conversion, transport and protocol, tools, memory, indexing, settings, and placement math. |
-| [Buddy.Audio](src/Buddy.Audio/Buddy.Audio.csproj) | NAudio Core and Wasapi 3.3.0 | WASAPI microphone and speaker adapters and Windows audio device selection. |
+| [Buddy.Audio](src/Buddy.Audio/Buddy.Audio.csproj) | NAudio Core and Wasapi 3.3.0 | WASAPI microphone, speaker, and endpoint selection. [AudioLoopback](src/Buddy.Audio/AudioLoopback.cs) captures the render endpoint and responds to device changes. |
 | Local persistence | SQLite, FTS5, JSON, Windows Credential Manager | Per-user data, full-text search, settings, and credential storage. |
 | [Buddy.Tests](tests/Buddy.Tests/Buddy.Tests.csproj) | xUnit v3, Microsoft Testing Platform, fake audio, transport, and time | Protocol, audio, memory, knowledge, placement, controller lifecycle, and mock interview regressions. |
 | [Tools](tools) and [scripts](scripts) | .NET console tools, PowerShell, optional Inno Setup | Sprite generation, real-device diagnostics, Gemini probes, publish, installation, and uninstall. |
@@ -193,7 +194,7 @@ returns a bounded result. Function code and SQL stay in the desktop process.
 | Service or API | Use in the project |
 | --- | --- |
 | Windows Credential Manager (`CredReadW`, `CredWriteW`, `CredDeleteW`) | Reads, saves, or removes the user's Gemini key. [CredentialStore.cs](src/Buddy.Core/Settings/CredentialStore.cs) |
-| Windows Shell, hotkeys, and session notifications | Notification-area icon, global push-to-talk, window placement, sign-in startup, and stopping capture on session lock. [Desktop interop](src/Buddy.App/Interop) |
+| Windows Shell, hotkeys, and session notifications | Notification-area icon, global HUD and push-to-talk hotkeys, window placement, sign-in startup, and stopping capture on session lock. [Desktop interop](src/Buddy.App/Interop) |
 | NAudio and WASAPI | Captures the selected microphone and plays audio on the selected output device. [WasapiDevices.cs](src/Buddy.Audio/WasapiDevices.cs) |
 | Windows graphics and capture APIs | Produce user-approved companion frames in memory. Target filtering checks known sensitive windows. The practice window uses XAML theming and standard Windows opacity controls. [ScreenService.cs](src/Buddy.App/ScreenService.cs) |
 | GitHub Releases API | The installer reads `GET /repos/{owner}/{repo}/releases/latest`, downloads the matching release ZIP, and verifies SHA-256 when the release supplies `SHA256SUMS.txt`. |
@@ -277,11 +278,25 @@ Settings are read at startup and saved to JSON. Use the Settings window for ordi
 | Settings | Defaults |
 | --- | --- |
 | Gemini | `Model=gemini-3.8-live`, `Voice=Kore`, `SimulatedMode=false` |
-| Voice | `Mode=PushToTalk`, `PushToTalkHotkey=Ctrl+Alt+B`, mic and speaker unmuted, default Windows devices |
+| Voice | `Mode=PushToTalk`, `PushToTalkHotkey=Ctrl+Alt+B`, mic and speaker unmuted, default Windows devices, `CaptureSystemAudio=false` |
 | Session | Input and output captions enabled, idle disconnect after 60 seconds, response timeout 20 seconds |
 | Screen and knowledge | Screen tool allowed in companion, 10-minute live-share limit, sensitive-window filters enabled, knowledge folder unset, 50 MiB index limit |
 | Memory | Automatic memory and recent context enabled, history disabled, approximate 400-token memory context budget |
-| Desktop | Launch at sign-in off, software rendering, 100% pet size, pet expanded, saved placement per display |
+| Desktop | Launch at sign-in off, software rendering, 100% pet size, pet expanded, saved placement per display, `contentProtection=true` |
+
+**Floating HUD.** Press **Ctrl+Shift+H** to show or hide Buddy and **Ctrl+Shift+L** to toggle the click-through
+lock. The tray menu marks any shortcut Windows could not register and still offers both actions.
+**Settings → Screen → Presenter Privacy Mode** controls the HUD's Windows display affinity. It defaults to enabled
+and applies to Windows capture APIs that honor display affinity. The HUD uses color-keyed translucency on older
+Windows builds where per-pixel WPF layering can interfere with display affinity.
+
+**System audio.** In **Settings → Voice & conversation**, turn on **Capture system audio alongside the microphone** to enable
+the local loopback feed while the companion is listening. With **Default device** selected, it follows Windows
+output changes. If you select a specific output, loopback waits for that device when it is unavailable. The
+microphone and typed chat can continue when loopback is unavailable. The output stream may be idle when nothing
+is playing. No virtual cable is required. For STT integrations, subscribe to
+`ConversationController.AudioChunkAvailable` for separate microphone and system-output chunks in
+16 kHz mono PCM16LE. The existing Gemini conversation uses the microphone stream.
 
 The local databases rely on your Windows account's file permissions. They are unencrypted. Live requests transmit
 audio or typed text and the session context needed to answer, including opted-in screen frames or knowledge excerpts
@@ -300,14 +315,17 @@ the Microsoft Testing Platform runner. [BuddyBot.slnx](BuddyBot.slnx) includes t
 
 ```powershell
 dotnet restore BuddyBot.slnx
-dotnet build BuddyBot.slnx --configuration Release --no-restore -warnaserror
-dotnet test --project tests/Buddy.Tests/Buddy.Tests.csproj --configuration Release
+dotnet build src/Buddy.App/Buddy.App.csproj -c Release -r win-x64 -warnaserror
+dotnet build BuddyBot.slnx -c Release --no-restore -warnaserror
+dotnet test --solution BuddyBot.slnx -c Release --no-build
 dotnet run --project src/Buddy.App/Buddy.App.csproj -- --mock-interview
 ```
 
-The automated suite covers audio buffering, placement, protocol messages, memory, knowledge indexing, session
-lifecycle, simulated practice, five-second answer submission, no-speech timeout, and disconnect recovery. For
-Windows audio and live provider checks, use [Buddy.LiveCheck](tools/Buddy.LiveCheck/Program.cs).
+[Windows CI](.github/workflows/windows-ci.yml) runs these restore, build, and test steps on GitHub's
+`windows-latest` runner for pushes and pull requests. [Hosted run status](https://github.com/mohammed-tousif/buddy_bot/actions/workflows/windows-ci.yml)
+is available once the workflow reaches GitHub. The suite tests shortcut conflicts, native x64 window styles,
+missing audio endpoints, device changes, and existing companion and practice behavior. It uses fake audio devices
+so the runner needs neither playback hardware nor a Gemini key. For Windows audio and live provider checks, use [Buddy.LiveCheck](tools/Buddy.LiveCheck/Program.cs).
 
 ```powershell
 dotnet run --project tools/Buddy.LiveCheck/Buddy.LiveCheck.csproj -- audio
@@ -317,7 +335,11 @@ dotnet run --project tools/Buddy.LiveCheck/Buddy.LiveCheck.csproj -- live demo-a
 The live test needs a configured Gemini key. For a release smoke test, launch on Windows, complete a typed session
 in Simulated mode, then complete a voice session with the real microphone and Gemini. Exercise minimize,
 maximize, resize, light/dark themes, and the opacity slider. A Windows-targeted cross-build can verify compilation
-and the portable test suite. A live Windows smoke test verifies interaction with the desktop and audio hardware.
+and the portable test suite. For the HUD smoke test, keep an editor active while showing, clicking, and moving
+Buddy. Use both HUD shortcuts, verify that locked clicks reach the editor, and check the taskbar and Alt+Tab.
+Compare a full-display capture with Presenter Privacy Mode enabled and disabled. With system audio enabled,
+play sound through the selected output device while recording microphone input and confirm both audio sources
+reach the STT callback independently.
 
 ```powershell
 .\scripts\publish.ps1 -SelfContained
@@ -337,7 +359,7 @@ for packaging and per-user install behavior.
 | Buddy will launch but cannot answer | Check Settings → **Test connection**. Confirm that Simulated mode is set as intended, the key is saved, and the chosen Live model is enabled for your Gemini project. |
 | Gemini reports quota, model, or network errors | Verify the project quota and model availability in Google AI Studio, and confirm that your network allows the Gemini Live WebSocket. |
 | Microphone is silent | Check Windows privacy permissions for desktop apps, select the right input device, and confirm the microphone is unmuted. Restart a mock interview after changing device or mute settings. |
-| Hotkey conflicts with another app | Change the push-to-talk hotkey in Settings or use Buddy's talk button. |
+| Hotkey conflicts with another app | Use the tray menu for HUD visibility or click-through. For push-to-talk, use Buddy's talk button or change the shortcut under **Settings → Voice & conversation**. |
 | Hands-free mode hears Buddy's voice | Try headphones or push-to-talk. Buddy uses local echo gating for hands-free playback. |
 | Knowledge search returns nothing | Confirm the folder is indexed and the target file type is supported. In mock interview setup, enable the indexed notes under **Add context**. |
 | Buddy is hidden | Use the notification-area icon or run Buddy again to show the existing instance. |

@@ -14,6 +14,12 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Buddy.Core\Buddy.Core.csproj" />
+    <ProjectReference Include="..\..\src\Buddy.Audio\Buddy.Audio.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- These interop units do not depend on WPF and can be tested by the portable runner. -->
+    <Compile Include="..\..\src\Buddy.App\Interop\Native.cs" Link="Interop\Native.cs" />
+    <Compile Include="..\..\src\Buddy.App\Interop\HudHotkeys.cs" Link="Interop\HudHotkeys.cs" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

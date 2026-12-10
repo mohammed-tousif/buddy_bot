@@ -80,13 +80,16 @@ internal sealed class ScreenService : IScreenSource
 
     public void StopLiveShare()
     {
-        if (_live is null) return;
-        _live = null;
-        _ui.BeginInvoke(() =>
+        if (Interlocked.Exchange(ref _live, null) is null) return;
+        if (_ui.CheckAccess()) FinishStop();
+        else if (!_ui.HasShutdownStarted) _ui.BeginInvoke(FinishStop);
+
+        void FinishStop()
         {
+            if (_live is not null) return; // A new share can start while the old stop is queued.
             _autoStop.Stop();
             Log.Info("Live screen sharing stopped");
             Changed?.Invoke();
-        });
+        }
     }
 }

@@ -72,10 +72,16 @@ public sealed class FakeMicrophone : IMicrophone
     public static readonly AudioFormatInfo Format = new(48000, 2, 32, true);
     public bool IsCapturing { get; private set; }
     public int StartCount { get; private set; }
+    public string? DeviceId { get; private set; }
     public event RawAudioHandler? DataAvailable;
     public event Action<Exception?>? Faulted;
 
-    public void Start(string? deviceId, bool communicationsMode) { IsCapturing = true; StartCount++; }
+    public void Start(string? deviceId, bool communicationsMode)
+    {
+        DeviceId = deviceId;
+        IsCapturing = true;
+        StartCount++;
+    }
     public void Stop() => IsCapturing = false;
     public void Dispose() => IsCapturing = false;
 

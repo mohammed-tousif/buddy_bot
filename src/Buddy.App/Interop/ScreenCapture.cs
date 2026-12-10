@@ -35,8 +35,7 @@ internal static class ScreenCapture
         EnumWindows((hwnd, _) =>
         {
             if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return true;
-            long ex = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
-            if ((ex & Native.WS_EX_TOOLWINDOW) != 0) return true;
+            if (Native.TryGetExtendedStyle(hwnd, out var style) && (style & Native.WS_EX_TOOLWINDOW) != 0) return true;
             if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
             int len = GetWindowTextLength(hwnd);
             if (len == 0) return true;

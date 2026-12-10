@@ -29,6 +29,7 @@ public sealed class AppSettings
     public int ResponseTimeoutSeconds { get; set; } = 20;
     public string? InputDeviceId { get; set; }
     public string? OutputDeviceId { get; set; }
+    public bool CaptureSystemAudio { get; set; }
     /// <summary>Hands-free only: how much louder speech must be while the pet is talking (echo gate).</summary>
     public double EchoGateFactor { get; set; } = 4.0;
 
@@ -62,7 +63,8 @@ public sealed class AppSettings
     /// <summary>Shrunk to a small status dot (click it to expand).</summary>
     public bool Collapsed { get; set; }
     /// <summary>Keeps the pet out of screenshots, recordings and screen sharing (WDA_EXCLUDEFROMCAPTURE) while visible on screen.</summary>
-    public bool ExcludeFromCapture { get; set; } = true;
+    [JsonPropertyName("contentProtection")]
+    public bool ContentProtection { get; set; } = true;
 
     public static double ClampScale(double scale) => double.IsFinite(scale) ? Math.Clamp(scale, 0.5, 2.0) : 1.0;
     public PetPlacementSetting? Placement { get; set; }
@@ -95,8 +97,15 @@ public sealed class SettingsStore(string path)
     {
         try
         {
-            if (File.Exists(path))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), Options) ?? new AppSettings();
+            if (!File.Exists(path)) return new AppSettings();
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            var root = document.RootElement;
+            var settings = root.Deserialize<AppSettings>(Options) ?? new AppSettings();
+            if (root.ValueKind == JsonValueKind.Object && !root.TryGetProperty("contentProtection", out _) &&
+                root.TryGetProperty("ExcludeFromCapture", out var legacy) &&
+                legacy.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                settings.ContentProtection = legacy.GetBoolean();
+            return settings;
         }
         catch (Exception ex) when (ex is JsonException or IOException)
         {

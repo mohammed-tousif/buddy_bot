@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Buddy.App"
         Title="Buddy" Width="210" Height="258"
-        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStyle="None" Focusable="False"
         ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True" ShowActivated="False"
         UseLayoutRounding="True" SnapsToDevicePixels="True" FontFamily="Segoe UI">
     <Grid x:Name="Root">
@@ -19,14 +19,14 @@
             <Border x:Name="Bubble" Grid.Row="0" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="6,0,6,0"
                     Padding="12,7" CornerRadius="12" MaxWidth="198"
                     Background="{DynamicResource Theme.FlyoutBackground}" BorderBrush="{DynamicResource Theme.Stroke}" BorderThickness="1"
-                    Visibility="Collapsed" Cursor="Hand" ToolTip="Click to dismiss · right-click to copy">
+                    Visibility="Collapsed" ToolTip="Click to dismiss · right-click to copy">
                 <TextBlock x:Name="BubbleText" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Theme.Text}"
                            MaxHeight="76" TextTrimming="CharacterEllipsis"/>
             </Border>
 
             <!-- The pet: eyeless body sprite + live eyes that follow the mouse -->
             <Grid x:Name="PetArea" Grid.Row="1" Width="150" Height="150" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Image x:Name="Sprite" Width="150" Height="150" Cursor="Hand"
+                <Image x:Name="Sprite" Width="150" Height="150"
                        RenderOptions.BitmapScalingMode="HighQuality" ToolTip="Click for options · drag to move · right-click for menu"/>
                 <local:EyesView x:Name="Eyes" Width="150" Height="150"/>
                 <StackPanel HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6,6,0,0">
@@ -34,11 +34,11 @@
                         <TextBlock Text="SIMULATED" FontSize="9" FontWeight="Bold" Foreground="White"/>
                     </Border>
                     <Border x:Name="LiveBadge" Padding="6,1" CornerRadius="6" Background="#FFD13438" Visibility="Collapsed" Margin="0,3,0,0"
-                            HorizontalAlignment="Left" Cursor="Hand" ToolTip="Sharing your screen while you talk. Click to stop.">
+                            HorizontalAlignment="Left" ToolTip="Sharing your screen while you talk. Click to stop.">
                         <TextBlock Text="● LIVE" FontSize="9" FontWeight="Bold" Foreground="White"/>
                     </Border>
                     <Border x:Name="AttachedBadge" Padding="5,1" CornerRadius="6" Background="{DynamicResource Theme.Accent}" Visibility="Collapsed" Margin="0,3,0,0"
-                            HorizontalAlignment="Left" Cursor="Hand" ToolTip="A screenshot will be sent with your next question. Click to discard.">
+                            HorizontalAlignment="Left" ToolTip="A screenshot will be sent with your next question. Click to discard.">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE722;" FontFamily="{StaticResource IconFont}" FontSize="9" Foreground="{DynamicResource Theme.OnAccent}" VerticalAlignment="Center"/>
                             <TextBlock Text=" 1" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource Theme.OnAccent}"/>
@@ -65,7 +65,7 @@
         </Grid>
 
         <!-- Collapsed: a small status dot. Click to expand, drag to move. -->
-        <Grid x:Name="DotView" Width="34" Height="34" Visibility="Collapsed" Cursor="Hand" Background="Transparent">
+        <Grid x:Name="DotView" Width="34" Height="34" Visibility="Collapsed" Background="Transparent">
             <Ellipse x:Name="DotGlow" Width="30" Height="30" Opacity="0.35" Fill="#FF58ECEF"/>
             <Ellipse x:Name="Dot" Width="20" Height="20" Stroke="#CCFFFFFF" StrokeThickness="2">
                 <Ellipse.Fill>

@@ -74,6 +74,7 @@ public partial class SettingsWindow : Window
         HotkeyBox.Text = s.PushToTalkHotkey;
         IdleBox.Text = s.IdleDisconnectSeconds.ToString();
         CaptionsBox.IsChecked = s.ShowCaptions;
+        CaptureSystemAudioBox.IsChecked = s.CaptureSystemAudio;
         UserCaptionsBox.IsChecked = s.ShowUserCaptions;
         UserCaptionsBox.IsEnabled = s.ShowCaptions;
         AutoMemoryBox.IsChecked = s.AutoSaveMemories;
@@ -84,7 +85,7 @@ public partial class SettingsWindow : Window
         GpuBox.IsChecked = s.GpuRendering;
         ScaleSlider.Value = Math.Round(AppSettings.ClampScale(s.PetScale) * 100);
         ScaleText.Text = $"{ScaleSlider.Value:0}%";
-        CaptureBox.IsChecked = s.ExcludeFromCapture;
+        CaptureBox.IsChecked = s.ContentProtection;
         ScreenToolBox.IsChecked = s.AllowScreenTool;
         BlockPwBox.IsChecked = s.BlockPasswordManagers;
         BlockBankBox.IsChecked = s.BlockBanking;
@@ -181,9 +182,14 @@ public partial class SettingsWindow : Window
     {
         var s = _host.Settings.Clone();
         var hotkey = HotkeyBox.Text.Trim();
-        if (!HotkeyService.TryParse(hotkey, out _, out _))
+        if (!HotkeyService.TryParse(hotkey, out var modifiers, out var key))
         {
             MessageBox.Show(this, "The hotkey needs at least one modifier and one key, e.g. Ctrl+Alt+B.", "Buddy");
+            return;
+        }
+        if (HudHotkeys.IsReserved(modifiers, key))
+        {
+            MessageBox.Show(this, "Ctrl+Shift+H and Ctrl+Shift+L are used by the floating HUD. Choose a different talk hotkey.", "Buddy");
             return;
         }
         s.Model = string.IsNullOrWhiteSpace(ModelBox.Text) ? s.Model : ModelBox.Text.Trim();
@@ -195,6 +201,7 @@ public partial class SettingsWindow : Window
         s.PushToTalkHotkey = hotkey;
         s.IdleDisconnectSeconds = int.TryParse(IdleBox.Text, out var idle) ? Math.Clamp(idle, 10, 3600) : s.IdleDisconnectSeconds;
         s.ShowCaptions = CaptionsBox.IsChecked == true;
+        s.CaptureSystemAudio = CaptureSystemAudioBox.IsChecked == true;
         s.ShowUserCaptions = UserCaptionsBox.IsChecked == true;
         s.AutoSaveMemories = AutoMemoryBox.IsChecked == true;
         s.PersistRecentContext = RecentContextBox.IsChecked == true;
@@ -203,7 +210,7 @@ public partial class SettingsWindow : Window
         s.LaunchAtSignIn = AutoStartBox.IsChecked == true;
         s.GpuRendering = GpuBox.IsChecked == true;
         s.PetScale = AppSettings.ClampScale(ScaleSlider.Value / 100.0);
-        s.ExcludeFromCapture = CaptureBox.IsChecked == true;
+        s.ContentProtection = CaptureBox.IsChecked == true;
         s.AllowScreenTool = ScreenToolBox.IsChecked == true;
         s.BlockPasswordManagers = BlockPwBox.IsChecked == true;
         s.BlockBanking = BlockBankBox.IsChecked == true;
