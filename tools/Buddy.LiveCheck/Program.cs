@@ -612,6 +612,11 @@ internal sealed class FileMicrophone : IMicrophone
                 }
             }
             catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                finished.TrySetException(ex);
+                Faulted?.Invoke(ex);
+            }
         });
     }
 
@@ -662,6 +667,7 @@ internal sealed class DrainSpeaker(PlaybackBuffer buffer) : ISpeaker
             var chunk = new byte[PlaybackBuffer.BytesFor(TimeSpan.FromMilliseconds(20))];
             try { while (true) { buffer.Read(chunk); await Task.Delay(20, ct); } }
             catch (OperationCanceledException) { }
+            catch (Exception ex) { Faulted?.Invoke(ex); }
         });
     }
 
