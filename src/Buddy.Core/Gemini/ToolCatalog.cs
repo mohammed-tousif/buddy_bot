@@ -3,7 +3,7 @@ using Buddy.Core.Memory;
 
 namespace Buddy.Core.Gemini;
 
-/// <summary>Builds the session's function declarations: memory tools always, screen and knowledge tools when enabled.</summary>
+/// <summary>Builds the session's function declarations: only the tools enabled for the session.</summary>
 public static class ToolCatalog
 {
     public const string LookAtScreen = "look_at_screen";
@@ -36,9 +36,12 @@ public static class ToolCatalog
         }
         """;
 
-    public static string Build(bool screen, bool knowledge)
+    public static string Build(bool screen, bool knowledge, bool memory = true)
     {
-        var root = JsonNode.Parse(MemoryTools.DeclarationsJson)!.AsArray();
+        if (!screen && !knowledge && !memory) return "";
+        var root = memory
+            ? JsonNode.Parse(MemoryTools.DeclarationsJson)!.AsArray()
+            : new JsonArray(new JsonObject { ["functionDeclarations"] = new JsonArray() });
         var declarations = root[0]!["functionDeclarations"]!.AsArray();
         if (screen) declarations.Add(JsonNode.Parse(LookAtScreenJson));
         if (knowledge) declarations.Add(JsonNode.Parse(SearchKnowledgeJson));

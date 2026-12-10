@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using System.Threading.Channels;
+using Buddy.Core.Conversation;
 using Buddy.Core.Memory;
 
 namespace Buddy.Core.Gemini;
@@ -10,7 +11,7 @@ namespace Buddy.Core.Gemini;
 /// same local rules as <see cref="LocalMemoryCommands"/> to emit memory tool calls, then speaks a synthetic tone.
 /// Every caption it produces starts with "(simulated)".
 /// </summary>
-public sealed class SimulatedLiveTransport : ILiveTransport
+public sealed class SimulatedLiveTransport(bool interview = false) : ILiveTransport
 {
     private readonly Channel<LiveEvent> _events = Channel.CreateUnbounded<LiveEvent>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource _lifetime = new();
@@ -95,7 +96,18 @@ public sealed class SimulatedLiveTransport : ILiveTransport
         try
         {
             string reply;
-            if (text is null)
+            if (interview)
+            {
+                if (text is null)
+                    _events.Writer.TryWrite(new InputTranscriptEvent($"(simulated: {audioSeconds:0.0} s of audio received)"));
+                reply = text switch
+                {
+                    MockInterview.OpenPrompt => "(simulated) Tell me about a recent project and the part you owned.",
+                    MockInterview.DebriefPrompt => "(simulated) Practice complete. Connect Gemini for feedback. For another attempt, explain a decision you made and how you measured the result.",
+                    _ => "(simulated) What trade-off did you consider, and how did you know your approach worked?",
+                };
+            }
+            else if (text is null)
             {
                 _events.Writer.TryWrite(new InputTranscriptEvent($"(simulated: {audioSeconds:0.0} s of audio received)"));
                 reply = $"(simulated) I heard about {audioSeconds:0.0} seconds of audio. Speech recognition needs real Gemini; type to me to test memory.";
@@ -106,7 +118,7 @@ public sealed class SimulatedLiveTransport : ILiveTransport
             {
                 token.ThrowIfCancellationRequested();
                 _events.Writer.TryWrite(new OutputTranscriptEvent(word + " "));
-                _events.Writer.TryWrite(new AudioEvent(Tone(word.Length)));
+                if (!interview) _events.Writer.TryWrite(new AudioEvent(Tone(word.Length)));
                 await Task.Delay(15, token).ConfigureAwait(false);
             }
             token.ThrowIfCancellationRequested();
