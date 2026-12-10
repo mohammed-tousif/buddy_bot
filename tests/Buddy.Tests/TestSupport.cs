@@ -80,7 +80,7 @@ public sealed class FakeMicrophone : IMicrophone
     public void Dispose() => IsCapturing = false;
 
     /// <summary>Delivers 40 ms of a 440 Hz tone, as a real device callback would (only while capturing).</summary>
-    public void Feed(int chunks = 1, bool evenIfStopped = false)
+    public void Feed(int chunks = 1, bool evenIfStopped = false, bool silent = false)
     {
         for (int c = 0; c < chunks; c++)
         {
@@ -89,7 +89,7 @@ public sealed class FakeMicrophone : IMicrophone
             var bytes = new byte[frames * Format.BlockAlign];
             for (int i = 0; i < frames; i++)
             {
-                float v = (float)Math.Sin(2 * Math.PI * 440 * i / 48000) * 0.3f;
+                float v = silent ? 0f : (float)Math.Sin(2 * Math.PI * 440 * i / 48000) * 0.3f;
                 BitConverter.TryWriteBytes(bytes.AsSpan(i * 8), v);
                 BitConverter.TryWriteBytes(bytes.AsSpan(i * 8 + 4), v);
             }

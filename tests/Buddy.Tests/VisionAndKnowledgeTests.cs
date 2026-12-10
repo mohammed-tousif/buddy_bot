@@ -265,7 +265,7 @@ public class KnowledgeTests
         var r = index.Index(docs, 10 * 1024 * 1024);
         Assert.Equal(3, r.Added);
         var hits = index.Search("Lisbon");
-        Assert.Equal(["notes\\trip.md", "plan.docx"], hits.Select(x => x.File).OrderBy(x => x).ToList());
+        Assert.Equal([Path.Combine("notes", "trip.md"), "plan.docx"], hits.Select(x => x.File).OrderBy(x => x).ToList());
         Assert.DoesNotContain(index.Search("API key").SelectMany(x => x.Excerpt.Split(' ')), w => w.StartsWith("AIza"));
         Assert.Empty(index.Search("weather forecast tomorrow"));
         Assert.All(index.Search("the", limit: 5), h => Assert.True(h.Excerpt.Length < 1000));
