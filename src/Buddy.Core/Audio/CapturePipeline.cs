@@ -88,11 +88,14 @@ public sealed class EnergyVad
     private readonly int _hangoverChunks;
     private float _noiseFloor = 0.005f;
     private int _silentChunks;
+    private readonly int _onsetChunks;
+    private int _loudChunks;
 
-    public EnergyVad(int preRollMs = 320, int hangoverMs = 900)
+    public EnergyVad(int preRollMs = 320, int hangoverMs = 900, int onsetChunks = 1)
     {
         _preRollChunks = Math.Max(1, preRollMs / CapturePipeline.ChunkMilliseconds);
         _hangoverChunks = Math.Max(1, hangoverMs / CapturePipeline.ChunkMilliseconds);
+        _onsetChunks = Math.Max(1, onsetChunks);
     }
 
     public float MinThreshold { get; init; } = 0.012f;
@@ -105,9 +108,10 @@ public sealed class EnergyVad
         bool loud = rms > threshold;
         if (!InSpeech)
         {
-            if (!loud)
+            _loudChunks = loud ? _loudChunks + 1 : 0;
+            if (_loudChunks < _onsetChunks)
             {
-                _noiseFloor = _noiseFloor * 0.95f + rms * 0.05f;
+                if (!loud) _noiseFloor = _noiseFloor * 0.95f + rms * 0.05f;
                 _preRoll.Enqueue(chunk);
                 while (_preRoll.Count > _preRollChunks) _preRoll.Dequeue();
                 return (Array.Empty<byte[]>(), false);
@@ -126,6 +130,7 @@ public sealed class EnergyVad
         {
             InSpeech = false;
             _silentChunks = 0;
+            _loudChunks = 0;
             return ([chunk], true);
         }
         return ([chunk], false);
@@ -135,6 +140,7 @@ public sealed class EnergyVad
     {
         InSpeech = false;
         _silentChunks = 0;
+        _loudChunks = 0;
         _preRoll.Clear();
     }
 }
