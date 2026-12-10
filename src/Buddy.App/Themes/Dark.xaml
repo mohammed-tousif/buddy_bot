@@ -24,4 +24,21 @@
     <SolidColorBrush x:Key="Theme.BubbleBuddy" Color="#2B2B2B"/>
     <SolidColorBrush x:Key="Theme.Warn" Color="#433519"/>
     <SolidColorBrush x:Key="Theme.ScrollThumb" Color="#9E9E9E"/>
+    <LinearGradientBrush x:Key="Theme.InterviewBackdrop" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#18283C" Offset="0"/>
+        <GradientStop Color="#101827" Offset="1"/>
+    </LinearGradientBrush>
+    <RadialGradientBrush x:Key="Theme.InterviewGlow" Center="0.88,0.12" GradientOrigin="0.91,0.08"
+                         RadiusX="0.8" RadiusY="0.72">
+        <GradientStop Color="#60315580" Offset="0"/>
+        <GradientStop Color="#00315580" Offset="1"/>
+    </RadialGradientBrush>
+    <LinearGradientBrush x:Key="Theme.InterviewGlass" StartPoint="0,0" EndPoint="0.45,1">
+        <GradientStop Color="#E5273B53" Offset="0"/>
+        <GradientStop Color="#BD1C2B3F" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Theme.InterviewRim" StartPoint="0,0" EndPoint="0.85,1">
+        <GradientStop Color="#A0769CB9" Offset="0"/>
+        <GradientStop Color="#505C7893" Offset="1"/>
+    </LinearGradientBrush>
 </ResourceDictionary>
