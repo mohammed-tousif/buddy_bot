@@ -21,12 +21,13 @@ public sealed class ControllerHarness : IAsyncDisposable
     public bool HasKey = true;
     public ConversationController Controller { get; }
 
-    public ControllerHarness(AppSettings? settings = null)
+    public ControllerHarness(AppSettings? settings = null, MockInterview? interview = null)
     {
         Memory = new MemoryFixture(settings ?? new AppSettings { IdleDisconnectSeconds = 30 });
         Controller = new ConversationController(new ConversationDependencies
         {
             Settings = () => Memory.Settings,
+            Interview = interview,
             Memory = Memory.Service,
             TransportFactory = _ =>
             {

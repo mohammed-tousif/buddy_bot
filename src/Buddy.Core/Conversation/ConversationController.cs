@@ -25,6 +25,7 @@ public sealed class ConversationDependencies
     public IScreenSource? Screen { get; init; }
     /// <summary>Local knowledge-folder index (optional).</summary>
     public KnowledgeIndex? Knowledge { get; init; }
+    public MockInterview? Interview { get; init; }
 }
 
 /// <summary>
@@ -44,7 +45,12 @@ public sealed class ConversationController : IAsyncDisposable
     private readonly Task _loop;
     private readonly InputQueue _input = new(maxAudioChunks: 150); // 6 s of audio at 40 ms per chunk
     private readonly CapturePipeline _capture;
-    private readonly EnergyVad _vad = new();
+    private readonly EnergyVad _vad;
+    private readonly Queue<(string Answer, string Reply)> _practiceTurns = new();
+    private readonly Action<MemoryChange>? _memoryChanged;
+    private bool IsPractice => _deps.Interview is not null;
+    private bool _practiceVoiceEnded;
+    private long _practiceListenStarted;
     private readonly ReconnectPolicy _reconnect = new();
 
     // ---- actor-owned state ----
@@ -93,16 +99,25 @@ public sealed class ConversationController : IAsyncDisposable
     {
         _deps = deps;
         _settings = deps.Settings();
+        _vad = IsPractice ? new EnergyVad(hangoverMs: MockInterview.SilenceMilliseconds, onsetChunks: 3) : new();
         _micMuted = _settings.MicMuted;
         _speakerMuted = _settings.SpeakerMuted;
-        _handsFree = _settings.IsHandsFree;
+        _handsFree = !IsPractice && _settings.IsHandsFree;
         _echoFactor = _settings.EchoGateFactor;
         deps.Playback.Muted = _speakerMuted;
         _lastInteraction = deps.Time.GetUtcNow();
         _status = BuildStatus();
         _capture = new CapturePipeline(OnCaptureChunk);
         // Read the tool flag on the raising thread: tool calls raise Changed synchronously on the actor thread.
-        deps.Memory.Changed += change => { bool viaTool = t_inToolCall; Post(() => OnMemoryChanged(change, viaTool)); };
+        if (!IsPractice)
+        {
+            _memoryChanged = change =>
+            {
+                bool viaTool = t_inToolCall;
+                Post(() => OnMemoryChanged(change, viaTool));
+            };
+            deps.Memory.Changed += _memoryChanged;
+        }
         _loop = Task.Run(RunLoopAsync);
         if (_handsFree && !_micMuted) Post(StartHandsFreeCapture);
     }
@@ -121,6 +136,15 @@ public sealed class ConversationController : IAsyncDisposable
     public void PushToTalkDown() => Post(OnPushToTalkDown);
     public void PushToTalkUp() => Post(OnPushToTalkUp);
     public void SendText(string text) => Post(() => OnSendText(text));
+    public void RequestInterviewQuestion() => Post(() => OnSendText(MockInterview.OpenPrompt, practiceCommand: true));
+    public void RequestInterviewDebrief() => Post(() => OnSendText(MockInterview.DebriefPrompt, practiceCommand: true));
+
+    public void CancelInterviewAnswer() => Post(() =>
+    {
+        if (!IsPractice || !_pttActive) return;
+        GoQuiet("practice microphone cancelled");
+        Say("Voice answer cancelled. Start again or type your answer.");
+    });
     public void StopResponse() => Post(OnStopResponse);
     public void SetMicMuted(bool muted) => Post(() => OnSetMicMuted(muted));
     public void SetSpeakerMuted(bool muted) => Post(() => OnSetSpeakerMuted(muted));
@@ -175,7 +199,7 @@ public sealed class ConversationController : IAsyncDisposable
     private void OnPushToTalkDown()
     {
         Touch();
-        if (_hidden || _locked) return;
+        if (_hidden || _locked || (IsPractice && _activity != ActivityState.Idle)) return;
         if (_micMuted) { Say("Microphone is muted. Unmute it to talk."); return; }
         if (_handsFree) { BargeIn(); return; }
         if (_pttActive) return;
@@ -185,7 +209,13 @@ public sealed class ConversationController : IAsyncDisposable
         _pttActive = true;
         _suppressResponse = false;
         ClearInput();
-        _input.Enqueue(InputItem.Start);
+        if (IsPractice)
+        {
+            _vad.Reset();
+            _practiceVoiceEnded = false;
+            _practiceListenStarted = NowTicks;
+        }
+        else _input.Enqueue(InputItem.Start);
         Interlocked.Exchange(ref _turnChunks, 0);
         if (!StartCapture(communications: false))
         {
@@ -194,6 +224,11 @@ public sealed class ConversationController : IAsyncDisposable
             return;
         }
         _activity = ActivityState.Listening;
+        if (IsPractice)
+        {
+            EnsureTicker();
+            return;
+        }
         _deps.Memory.NoteUserUtterance();
         // Screen frames only count when sent inside the voice activity (verified against gemini-3.8-live).
         if (_attachedFrame is { } attached)
@@ -217,16 +252,18 @@ public sealed class ConversationController : IAsyncDisposable
         if (Volatile.Read(ref _turnChunks) < MinimumTurnChunks)
         {
             // Too short to be speech: nothing goes to Gemini if it has not been sent yet.
-            bool startMayHaveBeenSent = _connection == ConnectionState.Connected;
+            bool startMayHaveBeenSent = _connection == ConnectionState.Connected &&
+                (!IsPractice || Volatile.Read(ref _turnChunks) != 0);
             ClearInput();
             if (startMayHaveBeenSent) { _input.Enqueue(InputItem.End); _suppressResponse = true; }
             _activity = ActivityState.Idle;
-            Say("Hold the talk button while you speak.");
+            Say(IsPractice ? "No speech detected. Start again or type your answer." : "Hold the talk button while you speak.");
             return;
         }
         _input.Enqueue(InputItem.End);
         _activity = ActivityState.Waiting;
         _waitingSinceTicks = NowTicks;
+        if (IsPractice) EnsureConnection();
     }
 
     /// <summary>
@@ -247,16 +284,22 @@ public sealed class ConversationController : IAsyncDisposable
 
     // ======================= typed input =======================
 
-    private void OnSendText(string text)
+    private void OnSendText(string text, bool practiceCommand = false)
     {
+        if (practiceCommand && !IsPractice) return;
+        if (IsPractice && (_locked || _activity != ActivityState.Idle ||
+            _connection is ConnectionState.Connecting or ConnectionState.Reconnecting)) return;
         text = text.Trim();
         if (text.Length == 0 || text.Length > 2000) return;
         Touch();
         BargeIn(expectServerInterrupt: false);
         CloseTurnRecords();
-        _deps.Memory.NoteUserUtterance();
-        _userTurn.Append(text);
-        CaptionReceived?.Invoke(new Caption("user", text, true));
+        if (!IsPractice) _deps.Memory.NoteUserUtterance();
+        if (!practiceCommand)
+        {
+            _userTurn.Append(text);
+            CaptionReceived?.Invoke(new Caption("user", text, true));
+        }
 
         bool simulated = _settings.SimulatedMode;
         if (!simulated && !_deps.HasCredentials())
@@ -269,7 +312,8 @@ public sealed class ConversationController : IAsyncDisposable
         _waitingSinceTicks = NowTicks;
         EnsureTicker();
 
-        if (_attachedFrame is { } attached)
+        if (IsPractice) DispatchText(text, null);
+        else if (_attachedFrame is { } attached)
         {
             _attachedFrame = null;
             DispatchText(text, attached);
@@ -427,6 +471,13 @@ public sealed class ConversationController : IAsyncDisposable
 
     private void AnswerOffline(string text, LiveErrorKind reason)
     {
+        if (IsPractice)
+        {
+            CloseTurnRecords();
+            _activity = ActivityState.Idle;
+            if (reason == LiveErrorKind.MissingKey) Say("Add your Gemini API key in Settings or use Simulated mode.");
+            return;
+        }
         var answer = _deps.Memory.AnswerLocally(text)
                      ?? (reason == LiveErrorKind.MissingKey
                          ? "I need a Gemini API key to chat. Add one in Settings — I can still answer memory questions offline."
@@ -536,7 +587,7 @@ public sealed class ConversationController : IAsyncDisposable
         if (old.InputDeviceId != _settings.InputDeviceId && _mic is not null) { StopCapture(false); _mic.Dispose(); _mic = null; }
         if (old.OutputDeviceId != _settings.OutputDeviceId && _speaker is not null) { _speaker.Dispose(); _speaker = null; }
 
-        if (_handsFree != _settings.IsHandsFree)
+        if (!IsPractice && _handsFree != _settings.IsHandsFree)
         {
             _handsFree = _settings.IsHandsFree;
             _pttActive = false;
@@ -650,6 +701,13 @@ public sealed class ConversationController : IAsyncDisposable
         _mic?.Dispose();
         _mic = null;
         if (!wasCapturing) return;
+        if (IsPractice)
+        {
+            GoQuiet("practice microphone disconnected");
+            _settings.InputDeviceId = null;
+            Say("The microphone disconnected. Start another answer or type it.");
+            return;
+        }
         if (_pttActive)
         {
             _pttActive = false;
@@ -667,6 +725,11 @@ public sealed class ConversationController : IAsyncDisposable
     {
         if (!_captureOpen) return;
         long generation = Interlocked.Read(ref _captureGeneration);
+        if (IsPractice)
+        {
+            OnPracticeAudio(chunk, rms, generation);
+            return;
+        }
         if (!_handsFreeCapture)
         {
             if (_input.Enqueue(InputItem.Chunk(chunk), generation)) Interlocked.Increment(ref _turnChunks);
@@ -681,6 +744,33 @@ public sealed class ConversationController : IAsyncDisposable
         {
             _input.Enqueue(InputItem.StreamEnd, generation);
             Post(OnHandsFreeSpeechEnd);
+        }
+    }
+
+    private void OnPracticeAudio(byte[] chunk, float rms, long generation)
+    {
+        if (_practiceVoiceEnded) return;
+        bool speaking = _vad.InSpeech;
+        var (audio, ended) = _vad.Feed(chunk, rms, 1);
+        bool started = !speaking && _vad.InSpeech;
+        if (started) _input.Enqueue(InputItem.Start, generation);
+        foreach (var pcm in audio)
+            if (_input.Enqueue(InputItem.Chunk(pcm), generation)) Interlocked.Increment(ref _turnChunks);
+
+        if (ended)
+        {
+            _practiceVoiceEnded = true;
+            Post(() =>
+            {
+                if (_pttActive && generation == _captureGeneration) OnPushToTalkUp();
+            });
+        }
+        else if (started)
+        {
+            Post(() =>
+            {
+                if (_pttActive && generation == _captureGeneration) EnsureConnection();
+            });
         }
     }
 
@@ -726,11 +816,18 @@ public sealed class ConversationController : IAsyncDisposable
 
     private LiveSessionConfig BuildSessionConfig(string? resumptionHandle)
     {
+        bool knowledge = _deps.Knowledge is { HasContent: true } && !string.IsNullOrEmpty(_settings.KnowledgeFolder);
+        if (_deps.Interview is { } interview)
+        {
+            string instruction = interview.BuildInstruction(resumptionHandle is null ? _practiceTurns : []);
+            return new LiveSessionConfig(_settings.Model, instruction, _settings.Voice,
+                ManualActivity: true, ToolCatalog.Build(false, knowledge, memory: false), resumptionHandle);
+        }
         var context = _deps.Memory.BuildSessionContext(_settings.MemoryTokenBudget);
         var system = Persona.BuildSystemInstruction(_settings, _deps.Memory.Store.GetProfile(), context);
         var tools = ToolCatalog.Build(
             screen: _deps.Screen is not null && _settings.AllowScreenTool,
-            knowledge: _deps.Knowledge is { HasContent: true } && !string.IsNullOrEmpty(_settings.KnowledgeFolder));
+            knowledge: knowledge);
         return new LiveSessionConfig(_settings.Model, system, _settings.Voice, ManualActivity: !_handsFree, tools, resumptionHandle);
     }
 
@@ -808,6 +905,13 @@ public sealed class ConversationController : IAsyncDisposable
     private void OnConnectionLost(int id, LiveError? error)
     {
         if (id != _connectionId || _transport is null) return;
+        if (IsPractice && (_pttActive || _activity == ActivityState.Waiting ||
+                          (_activity == ActivityState.Speaking && !_turnDone)))
+        {
+            GoQuiet("practice connection dropped mid-turn");
+            Say(error is { IsPermanent: true } ? error.UserMessage : "Gemini disconnected. Try that turn again.");
+            return;
+        }
         DetachTransport();
         bool conversationActive = _pttActive || _activity is ActivityState.Waiting or ActivityState.Listening || _generating || _pendingText is not null;
         if (conversationActive && (error is null || !error.IsPermanent) && _reconnect.CanRetry && !_shutdown.IsCancellationRequested)
@@ -969,9 +1073,14 @@ public sealed class ConversationController : IAsyncDisposable
     private void HandleToolCalls(int id, ToolCallEvent call)
     {
         var responses = new List<FunctionResponse>(call.Calls.Count);
-        var evidence = new Evidence(_userTurn.ToString(), _previousUtterances.ToList());
+        var evidence = IsPractice ? Evidence.None : new Evidence(_userTurn.ToString(), _previousUtterances.ToList());
         foreach (var fc in call.Calls)
         {
+            if (IsPractice && fc.Name != ToolCatalog.SearchKnowledge)
+            {
+                responses.Add(new FunctionResponse(fc.Id, fc.Name, new { status = "unavailable" }));
+                continue;
+            }
             if (fc.Name == ToolCatalog.LookAtScreen)
             {
                 HandleLookAtScreen(id, fc); // answered asynchronously, after the user picks a window
@@ -1051,6 +1160,17 @@ public sealed class ConversationController : IAsyncDisposable
             _suppressResponse = false;
             _modelTurn.Clear();
         }
+        if (IsPractice)
+        {
+            if (_modelTurn.Length > 0)
+            {
+                if (_practiceTurns.Count == 16) _practiceTurns.Dequeue();
+                _practiceTurns.Enqueue((MemoryText.ForPrompt(_userTurn.ToString(), 800),
+                    MemoryText.ForPrompt(_modelTurn.ToString(), 600)));
+            }
+            else if (_activity is ActivityState.Waiting or ActivityState.Speaking)
+                Say("Gemini returned no interview caption. Try that turn again.");
+        }
         if (_settings.ShowCaptions && _modelTurn.Length > 0) CaptionReceived?.Invoke(new Caption("assistant", _modelTurn.ToString(), true));
         CloseTurnRecords();
         if (_activity == ActivityState.Waiting && !_pttActive) _activity = _deps.Playback.IsEmpty ? ActivityState.Idle : ActivityState.Speaking;
@@ -1060,6 +1180,12 @@ public sealed class ConversationController : IAsyncDisposable
     private void CloseTurnRecords(bool localOnly = false)
     {
         _awaitingToolFollowUp = false;
+        if (IsPractice)
+        {
+            _userTurn.Clear();
+            _modelTurn.Clear();
+            return;
+        }
         var user = _userTurn.ToString().Trim();
         var model = _modelTurn.ToString().Trim();
         _userTurn.Clear();
@@ -1146,13 +1272,26 @@ public sealed class ConversationController : IAsyncDisposable
         long now = NowTicks;
         var playback = _deps.Playback;
 
-        if (_activity == ActivityState.Speaking && playback.IsEmpty && (_turnDone || !_generating)) _activity = ActivityState.Idle;
+        if (IsPractice && _pttActive && Volatile.Read(ref _turnChunks) == 0 &&
+            Elapsed(_practiceListenStarted, now) >= TimeSpan.FromSeconds(30))
+            OnPushToTalkUp();
 
-        if (_activity == ActivityState.Waiting && _waitingSinceTicks > 0 && _pendingScreenTools == 0 &&
-            Elapsed(_waitingSinceTicks, now) > TimeSpan.FromSeconds(Math.Max(5, _settings.ResponseTimeoutSeconds)))
-        {
+        if (_activity == ActivityState.Speaking && playback.IsEmpty && (_turnDone || (!IsPractice && !_generating)))
             _activity = ActivityState.Idle;
-            _suppressResponse = true;
+
+        var responseTimeout = TimeSpan.FromSeconds(Math.Max(5, _settings.ResponseTimeoutSeconds));
+        var waiting = _activity == ActivityState.Waiting && (_waitingSinceTicks > 0 || IsPractice) &&
+            _pendingScreenTools == 0 && Elapsed(_waitingSinceTicks, now) > responseTimeout;
+        var stalledPracticeAudio = IsPractice && _activity == ActivityState.Speaking && !_turnDone &&
+            Elapsed(_lastActivityTicks, now) > responseTimeout;
+        if (waiting || stalledPracticeAudio)
+        {
+            if (IsPractice) GoQuiet("practice response timed out");
+            else
+            {
+                _activity = ActivityState.Idle;
+                _suppressResponse = true;
+            }
             _waitingSinceTicks = 0;
             Say("No answer from Gemini. Try again.");
         }
@@ -1238,6 +1377,7 @@ public sealed class ConversationController : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (_memoryChanged is not null) _deps.Memory.Changed -= _memoryChanged;
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Post(async () =>
         {

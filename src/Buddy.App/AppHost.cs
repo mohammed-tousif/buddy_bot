@@ -22,7 +22,7 @@ namespace Buddy.App;
 /// </summary>
 internal sealed class AppHost : IDisposable
 {
-    private enum Cmd { ToggleVisible = 1, MuteMic, MuteSpeaker, HandsFree, Chat, Memory, Settings, Stop, Quit, TalkHint, SizeSmall, SizeMedium, SizeLarge, CaptureExclusion, LookOnce, LiveShare }
+    private enum Cmd { ToggleVisible = 1, MuteMic, MuteSpeaker, HandsFree, Chat, Memory, Settings, Stop, Quit, TalkHint, SizeSmall, SizeMedium, SizeLarge, CaptureExclusion, LookOnce, LiveShare, MockInterview }
 
     private readonly string[] _args;
     private readonly Stopwatch _startup = Stopwatch.StartNew();
@@ -34,6 +34,10 @@ internal sealed class AppHost : IDisposable
     private TrayIcon? _tray;
     private HotkeyService? _hotkey;
     private ChatWindow? _chat;
+    private InterviewWindow? _interview;
+    private ConversationController? _practice;
+    private Task? _practiceEnding;
+    private bool _windowsLocked;
     private SettingsWindow? _settingsWindow;
     private MemoryWindow? _memoryWindow;
     private bool _hasKey;
@@ -121,7 +125,10 @@ internal sealed class AppHost : IDisposable
             _messages.ThemeChanged += ThemeManager.Apply;
             _messages.SessionLockChanged += locked =>
             {
-                Controller.SetSessionLocked(locked);
+                _windowsLocked = locked;
+                Controller.SetSessionLocked(locked || _practice is not null);
+                _practice?.SetSessionLocked(locked);
+                _interview?.SetWindowsLocked(locked);
                 _pet.SetRenderingPaused(locked);
             };
             _hotkey = new HotkeyService(_messages);
@@ -136,6 +143,7 @@ internal sealed class AppHost : IDisposable
             Log.Info($"Services ready in {_startup.ElapsedMilliseconds} ms");
             if (_args.Contains("--settings")) OpenSettings();
             if (_args.Contains("--memory")) OpenMemory();
+            if (_args.Contains("--mock-interview")) OpenInterview();
             if (_args.Contains("--perf-text")) _ = PerfDriver.RunAsync(this, _args);
             if (Array.IndexOf(_args, "--render-ui") is var ru and >= 0 && ru + 1 < _args.Length)
                 _ = UiPreview.RunAsync(this, _args[ru + 1]).ContinueWith(t =>
@@ -184,6 +192,7 @@ internal sealed class AppHost : IDisposable
 
     private void OnHotkeyPressed()
     {
+        if (_practice is not null) return;
         if (!_pet.IsVisible) ShowPet(); // an explicit key press is consent to show and listen
         Controller?.PushToTalkDown();
     }
@@ -211,7 +220,8 @@ internal sealed class AppHost : IDisposable
             new((int)Cmd.SizeLarge, "Size: large (140%)", Checked: Math.Abs(Settings.PetScale - 1.4) < 0.01),
             new((int)Cmd.CaptureExclusion, "Hide from screenshots && screen sharing", Checked: Settings.ExcludeFromCapture),
             PopupMenu.Item.Separator,
-            new((int)Cmd.Chat, "Type / captions…"),
+            new((int)Cmd.Chat, "Type / captions…", Enabled: _practice is null),
+            new((int)Cmd.MockInterview, "Mock interview…"),
             new((int)Cmd.Memory, "Memory…"),
             new((int)Cmd.Settings, "Settings…"),
             PopupMenu.Item.Separator,
@@ -231,6 +241,7 @@ internal sealed class AppHost : IDisposable
             case Cmd.LookOnce: _ = LookAtScreenOnceAsync(); break;
             case Cmd.LiveShare: ToggleLiveShare(); break;
             case Cmd.Chat: OpenChat(); break;
+            case Cmd.MockInterview: OpenInterview(); break;
             case Cmd.Memory: OpenMemory(); break;
             case Cmd.Settings: OpenSettings(); break;
             case Cmd.Quit: _ = QuitAsync(); break;
@@ -242,8 +253,9 @@ internal sealed class AppHost : IDisposable
     /// <summary>Picker → one screenshot, attached to the user's next spoken or typed turn.</summary>
     public async Task LookAtScreenOnceAsync()
     {
-        if (Screen is null || Controller is null) return;
+        if (Screen is null || Controller is null || _practice is not null) return;
         var result = await Screen.PickAndCaptureAsync("", CancellationToken.None);
+        if (_practice is not null) return;
         switch (result.Outcome)
         {
             case CaptureOutcome.Captured:
@@ -261,7 +273,7 @@ internal sealed class AppHost : IDisposable
 
     public void ToggleLiveShare()
     {
-        if (Screen is null || Controller is null) return;
+        if (Screen is null || Controller is null || _practice is not null) return;
         if (Screen.IsLiveSharing)
         {
             Screen.StopLiveShare();
@@ -341,13 +353,80 @@ internal sealed class AppHost : IDisposable
 
     public void OpenChat()
     {
-        if (Controller is null) return;
+        if (Controller is null || _practice is not null) return;
         if (_chat is null)
         {
             _chat = new ChatWindow(this);
             _chat.Closed += (_, _) => _chat = null;
         }
         _chat.ShowNear(_pet);
+    }
+
+    private void OpenInterview()
+    {
+        if (Controller is null || _quitting) return;
+        if (_interview is null)
+        {
+            var window = _interview = new InterviewWindow(this);
+            window.SetWindowsLocked(_windowsLocked);
+            window.Closed += (_, _) =>
+            {
+                _interview = null;
+                _ = EndPracticeAsync();
+            };
+            window.Show();
+        }
+        if (_interview.WindowState == WindowState.Minimized) _interview.WindowState = WindowState.Normal;
+        _interview.Activate();
+    }
+
+    internal async Task<ConversationController?> StartPracticeAsync(InterviewWindow owner, MockInterview interview, bool useNotes)
+    {
+        if (_practiceEnding is not null) await _practiceEnding;
+        if (_quitting || _windowsLocked || _interview != owner || _practice is not null ||
+            Controller is not { } companion || Memory is not { } memory) return null;
+
+        var settings = Settings.Clone();
+        settings.Mode = ConversationMode.PushToTalk;
+        settings.ShowCaptions = true;
+        settings.ShowUserCaptions = true;
+        var playback = new PlaybackBuffer(TimeSpan.FromSeconds(30));
+
+        _practice = new ConversationController(new ConversationDependencies
+        {
+            Interview = interview,
+            Knowledge = useNotes ? Knowledge : null,
+            Settings = () => settings,
+            Memory = memory,
+            TransportFactory = s => s.SimulatedMode ? new SimulatedLiveTransport(interview: true) : new GeminiLiveTransport(SafeReadKey),
+            HasCredentials = () => _hasKey,
+            MicrophoneFactory = () => new WasapiMicrophone(),
+            SpeakerFactory = () => new WasapiSpeaker(playback),
+            Playback = playback,
+        });
+        var practice = _practice;
+        _chat?.Close();
+        companion.SetSessionLocked(true);
+        await companion.FlushAsync();
+        return _interview == owner && _practice == practice ? practice : null;
+    }
+
+    internal Task EndPracticeAsync()
+    {
+        if (_practiceEnding is { IsCompleted: false }) return _practiceEnding;
+        if (_practice is not { } practice) return Task.CompletedTask;
+        return _practiceEnding = DisposePracticeAsync(practice);
+    }
+
+    private async Task DisposePracticeAsync(ConversationController practice)
+    {
+        try { await practice.DisposeAsync(); }
+        catch (Exception ex) { Log.Error("Interview shutdown failed", ex); }
+        finally
+        {
+            _practice = null;
+            if (!_quitting) Controller?.SetSessionLocked(_windowsLocked);
+        }
     }
 
     public void OpenSettings()
@@ -493,6 +572,8 @@ internal sealed class AppHost : IDisposable
         _chat?.Close();
         _settingsWindow?.Close();
         _memoryWindow?.Close();
+        _interview?.Close();
+        await EndPracticeAsync();
         if (Controller is not null)
         {
             try { await Controller.DisposeAsync(); } catch (Exception ex) { Log.Error("Controller shutdown", ex); }
